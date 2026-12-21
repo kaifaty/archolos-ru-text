@@ -1,0 +1,13 @@
+/build/
+__pycache__/
+*.mod
+*.vdf
+*.VDF
+*.DAT
+*.BIN
+*.TEX
+*.FNT
+*.ttf
+*.wav
+*.ogg
+/.venv/
