@@ -11,3 +11,4 @@ __pycache__/
 *.wav
 *.ogg
 /.venv/
+/installer/*.exe
