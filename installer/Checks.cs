@@ -66,7 +66,7 @@ class Checks {
         string correct=File.ReadAllText(manifest);
         string link="https://github.com/kaifaty/archolos-ru-text/releases/tag/";
         Check(!Installer.NewerRelease(link+Installer.Tag) && !Installer.NewerRelease(link+"v2.0.1.27583160.2") &&
-              Installer.NewerRelease(link+"v2.0.1.27583160.12") && Installer.NewerRelease(link+"v2.0.2.27583161"),"Release versions");
+              Installer.NewerRelease(link+"v2.0.1.27583160.13") && Installer.NewerRelease(link+"v2.0.2.27583161"),"Release versions");
         var metadata="{\"tag_name\":\"v2.0.2.27583161\",\"draft\":false,\"prerelease\":false,\"assets\":["+
             "{\"name\":\"Archolos-RU-Setup.exe\",\"state\":\"uploaded\",\"size\":81920,\"digest\":\"sha256:"+new string('a',64)+
             "\",\"browser_download_url\":\"https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.2.27583161/Archolos-RU-Setup.exe\"}]}";
@@ -224,12 +224,12 @@ class Checks {
             int systemFiles=Directory.GetFiles(gameDir,"*",SearchOption.AllDirectories).Length;
             string proxy=Path.Combine(gameDir,"ddraw.dll"), ownSettings=Path.Combine(gameDir,"GD3D11","UserSettings.ini");
             File.WriteAllText(proxy,"different renderer");
-            Installer.InstallRenderer(root,delegate {throw new Exception("Replaced existing renderer");},CancellationToken.None);
+            Installer.ChangeRenderer(root,1,false,delegate {throw new Exception("Replaced existing renderer");},CancellationToken.None);
             Check(!Installer.OwnRenderer(root) && Quiet(proxy)=="different renderer","Existing renderer affected");
             File.Delete(proxy);
             bool failed=false;
             try {
-                Installer.InstallRenderer(root,delegate(int pct,string msg){
+                Installer.ChangeRenderer(root,1,false,delegate(int pct,string msg){
                     if (pct>=76) {failed=true; throw new IOException("renderer fault");}
                 },CancellationToken.None);
             } catch(IOException) {if(!failed) throw;}
@@ -237,11 +237,11 @@ class Checks {
                     !Installer.OwnRenderer(root),"Partially installed DX11");
             string other=Path.Combine(gameDir,"d3dcompiler_47.dll");
             File.WriteAllText(other,"other app");
-            try { Installer.InstallRenderer(root,delegate{},CancellationToken.None); throw new Exception("Conflict ignored"); }
+            try { Installer.ChangeRenderer(root,1,false,delegate{},CancellationToken.None); throw new Exception("Conflict ignored"); }
             catch(InvalidDataException) {}
             Check(!Installer.OwnRenderer(root) && Quiet(other)=="other app" && !File.Exists(proxy),"Shared DLL overwritten");
             File.Delete(other);
-            Check(Installer.InstallRenderer(root,delegate{},CancellationToken.None),"Skipped eligible DX11");
+            Check(Installer.ChangeRenderer(root,1,false,delegate{},CancellationToken.None),"Skipped eligible DX11");
             Check(Installer.OwnRenderer(root) && Sum(proxy)=="1a4a402c1ea303807cfcae8c8a10487051f7d6c5d82afa74f98efa31a223e627" &&
                     Directory.GetFiles(gameDir,"*",SearchOption.AllDirectories).Length==systemFiles+1416,"Renderer files");
             string saved=Path.Combine(scratch,"saved-compiler.dll");
@@ -253,8 +253,54 @@ class Checks {
             File.Delete(other);
             File.Move(saved,other);
             File.WriteAllText(ownSettings,"test settings");
-            Installer.InstallRenderer(root,delegate {throw new Exception("Unnecessary DX11 download");},CancellationToken.None);
+            Installer.ChangeRenderer(root,1,false,delegate {throw new Exception("Unnecessary DX11 download");},CancellationToken.None);
             Check(Quiet(ownSettings)=="test settings" && Sum(journal)==initial,"Settings or language journal changed");
+            string vk=Path.Combine(gameDir,"dxgi.dll"),d11=Path.Combine(gameDir,"d3d11.dll");
+            string snow=Path.Combine(data,"GD3D11_Snow.vdf");
+            File.WriteAllText(vk,"external");
+            try { Installer.ChangeRenderer(root,2,true,delegate{},CancellationToken.None); throw new Exception("DXVK conflict ignored"); }
+            catch(InvalidDataException){}
+            Check(Quiet(vk)=="external" && Installer.CurrentRenderer(root)==1 && File.Exists(proxy),"DXVK conflict affected SK9");
+            File.Delete(vk);
+            try {
+                Installer.ChangeRenderer(root,2,true,delegate(int pct,string msg){if(pct>=90) throw new IOException("switch fault");},CancellationToken.None);
+                throw new Exception("Missing switch fault");
+            } catch(IOException e) { if(e.Message!="switch fault") throw; }
+            Check(Installer.CurrentRenderer(root)==1 && !File.Exists(vk) && !File.Exists(d11) &&
+                Sum(proxy)=="1a4a402c1ea303807cfcae8c8a10487051f7d6c5d82afa74f98efa31a223e627","Failed switch rollback");
+            Installer.ChangeRenderer(root,2,true,delegate{},CancellationToken.None);
+            Check(Installer.OwnDxvk(root) && File.Exists(d11) && File.Exists(vk) &&
+                Sum(proxy)=="3a6969e4bb9ca97984cda1aea9bec721bbbe06222454b22e63e8ae4cac8b5460","Stable Kirides + DXVK");
+            Installer.ChangeRenderer(root,2,false,delegate{},CancellationToken.None);
+            Check(!Installer.OwnDxvk(root) && !File.Exists(d11) && !File.Exists(vk) && File.Exists(proxy),"DXVK removal");
+            const string initialIni="[Display]\r\nWidth=1600\r\nGraphicsAPI=Vulkan\r\n[Other]\r\nGraphicsAPI=Keep\r\n";
+            File.WriteAllText(ownSettings,initialIni);
+            Installer.ChangeRenderer(root,Installer.Nightly12,false,delegate{},CancellationToken.None);
+            Check(File.Exists(snow) && !File.Exists(Path.Combine(gameDir,"System","ddraw.dll")) &&
+                Sum(proxy)=="0cf17f1365a0ba9495f631f41fe5cc9f4b40587d8f232901439aecc9ad0920f6","Nightly layout");
+            string dx12Ini=initialIni.Replace("Vulkan","D3D12");
+            Check(File.ReadAllText(ownSettings)==dx12Ini && Installer.CurrentRenderer(root)==Installer.Nightly12,"Automatic DX12");
+            try {
+                Installer.ChangeRenderer(root,Installer.Nightly11,false,delegate(int pct,string msg){if(pct==100) throw new IOException("API fault");},CancellationToken.None);
+                throw new Exception("Missing API fault");
+            } catch(IOException e) { if(e.Message!="API fault") throw; }
+            Check(File.ReadAllText(ownSettings)==dx12Ini,"API rollback");
+            Installer.ChangeRenderer(root,Installer.Nightly11,false,delegate(int pct,string msg){Check(pct>=75,"API switch downloaded pack");},CancellationToken.None);
+            Check(File.ReadAllText(ownSettings)==initialIni.Replace("Vulkan","D3D11") && Installer.CurrentRenderer(root)==Installer.Nightly11,"Return to DX11");
+            File.WriteAllText(ownSettings,File.ReadAllText(ownSettings).Replace("1600","1920"));
+            Installer.ChangeRenderer(root,0,false,delegate{},CancellationToken.None);
+            Check(File.ReadAllText(ownSettings)==initialIni.Replace("1600","1920"),"Preserve display settings and restore original API");
+            File.Delete(ownSettings);
+            Installer.ChangeRenderer(root,Installer.Nightly12,false,delegate{},CancellationToken.None);
+            Check(Installer.CurrentRenderer(root)==Installer.Nightly12 && File.ReadAllText(ownSettings)=="[Display]\r\nGraphicsAPI=D3D12\r\n","Create DX12 settings");
+            Installer.ChangeRenderer(root,0,false,delegate{},CancellationToken.None);
+            Check(!File.Exists(ownSettings) && !File.Exists(Path.Combine(root,"Archolos-RU-restore-GraphicsAPI.ini")),"Remove installer-created settings");
+            File.WriteAllText(ownSettings,"test settings");
+            Console.WriteLine("PASS automatic DX12, API switch rollback, offline DX11, existing and new settings");
+            Check(!Installer.OwnRenderer(root) && !File.Exists(snow) && !File.Exists(proxy) && Quiet(ownSettings)=="test settings" &&
+                Sum(save)==original[save] && Sum(journal)==initial && File.GetLastWriteTimeUtc(voice)==stamp,"Standalone graphics removal");
+            Installer.ChangeRenderer(root,1,true,delegate{},CancellationToken.None);
+            Console.WriteLine("PASS failed switch rollback, Kirides stable and nightly, DXVK, independent removal, save and translation");
             original.Add(ownSettings,Sum(ownSettings));
             Console.WriteLine("PASS GD3D11 SK9 download, existing renderer, conflict, partial failure, edited DLL, 1416 files, no-op and user settings");
         }

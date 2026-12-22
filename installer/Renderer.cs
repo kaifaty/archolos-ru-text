@@ -4,114 +4,248 @@ using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Threading;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.RegularExpressions;
 
 namespace ArcholosRu {
     internal static partial class Installer {
-        const string RendererZip="GD3D11-17.8-rev.SK9.zip";
-        const string RendererUrl="https://github.com/SaiyansKing/GD3D11/releases/download/v17.8-rev%27SK9/"+RendererZip;
-        const string RendererHash="efad11ce6266ea57c900653fb65363b0744736781ce40019ac8b3577b0b76547";
-        const int RendererSize=12830352;
-        const string Proxy="ddraw.dll";
+        sealed class GraphicsPack {
+            internal readonly string Name,FileName,Url,Digest;
+            internal readonly int Size;
+            internal GraphicsPack(string name,string url,int size,string digest) {
+                Name=name; Url="https://github.com/"+url; FileName=Path.GetFileName(url);
+                Size=size; Digest=digest;
+            }
+            internal string Receipt(string root) { return Path.Combine(root,"Archolos-RU-restore-"+FileName); }
+        }
+        static readonly GraphicsPack Sk9=new GraphicsPack("SaiyansKing SK9",
+            "SaiyansKing/GD3D11/releases/download/v17.8-rev%27SK9/GD3D11-17.8-rev.SK9.zip",
+            12830352,"efad11ce6266ea57c900653fb65363b0744736781ce40019ac8b3577b0b76547");
+        static readonly GraphicsPack Kirides=new GraphicsPack("Kirides 17.9.7",
+            "kirides/GD3D11/releases/download/v17.9.7/GD3D11-v17.9.7.zip",
+            14813177,"44ca8ea5966cf5e793525cca6385114d67016fafbf66b10e23c1f15b811f9bd0");
+        static readonly GraphicsPack Nightly=new GraphicsPack("Kirides b1cf53c58 (тестовая)",
+            "kirides/GD3D11/releases/download/nightly-50929433720/GD3D11-git-b1cf53c58.zip",
+            62233596,"77cd09188caced26975abb998d5d1288e6f6998f35bb7e4cef7e173c4a5f6fd7");
+        static readonly GraphicsPack Dxvk=new GraphicsPack("DXVK 2.7.1",
+            "doitsujin/dxvk/releases/download/v2.7.1/dxvk-2.7.1.tar.gz",
+            10310666,"d85ce7c79f57ecd765aaa1b9e7007cb875e6fde9f6d331df799bce73d513ce87");
+        static readonly GraphicsPack[] Renderers={null,Sk9,Kirides,Nightly};
+        internal const int Nightly11=3, Nightly12=4;
+        internal static readonly string[] RendererNames={
+            "Без GD3D11","DX11 · "+Sk9.Name,"DX11 · "+Kirides.Name,
+            "DX11 · "+Nightly.Name,"DX12 · Kirides (экспериментальный)"
+        };
+        const string ApiIni="System/GD3D11/UserSettings.ini";
+        const string ApiBackup="Archolos-RU-restore-GraphicsAPI.ini";
+        [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
+        static extern uint GetPrivateProfileString(string section,string key,string fallback,StringBuilder value,uint size,string file);
+        static string GraphicsApi(string path) {
+            var value=new StringBuilder(64);
+            GetPrivateProfileString("Display","GraphicsAPI","D3D11",value,64,path);
+            return value.ToString().ToUpperInvariant();
+        }
+        internal static int CurrentRenderer(string root) {
+            int pack=Array.FindLastIndex(Renderers,p=>p==null || File.Exists(p.Receipt(root)));
+            return pack==Nightly11 && GraphicsApi(Path.Combine(root,ApiIni))=="D3D12" ? Nightly12 : pack;
+        }
+        internal static bool OwnDxvk(string root) { return File.Exists(Dxvk.Receipt(root)); }
+        internal static bool OwnRenderer(string root) { return CurrentRenderer(root)>0 || OwnDxvk(root); }
+        internal static bool HasProxy(string root) { return File.Exists(Path.Combine(root,"System","ddraw.dll")); }
 
-        // The archive doubles as a pinned, offline list of paths and file contents for rollback.
-        static string RendererReceipt(string root) { return Path.Combine(root,"Archolos-RU-restore-"+RendererZip); }
-        internal static bool OwnRenderer(string root) { return File.Exists(RendererReceipt(root)); }
-        internal static bool HasProxy(string root) { return File.Exists(Path.Combine(root,"System",Proxy)); }
-
-        static string RendererTarget(string root,ZipArchiveEntry entry,bool create) {
-            // Only called on entries from the exact SK9 archive, verified on the same open stream.
-            string path=Path.Combine(root,"System");
-            RealFolder(path);
-            var parts=entry.FullName.Split('/');
+        static string GraphicsPath(string root,string relative,bool create) {
+            string path=root;
+            var parts=relative.Split('/');
             for(int i=0;i<parts.Length-1;i++) {
                 path=Path.Combine(path,parts[i]);
                 if(create) Directory.CreateDirectory(path);
                 if(Directory.Exists(path)) RealFolder(path);
-                else Require(!File.Exists(path),"Путь DX11 занят файлом. Проверьте "+path);
+                else Require(!File.Exists(path),"Путь занят файлом. Проверьте "+path);
             }
-            path=Path.Combine(path,entry.Name);
+            path=Path.Combine(path,parts.Last());
             Require(!Directory.Exists(path) && (!File.Exists(path) || (File.GetAttributes(path)&FileAttributes.ReparsePoint)==0),
-                    "Путь DX11 занят папкой или ссылкой. Проверьте "+path);
+                    "Путь занят папкой или ссылкой. Проверьте "+path);
             return path;
         }
 
-        static ZipArchive OpenRenderer(string path) {
-            Require((File.GetAttributes(path)&FileAttributes.ReparsePoint)==0,"Архив DX11 заменён ссылкой.");
-            var file=File.OpenRead(path);
-            try {
-                Require(file.Length==RendererSize && Hash(file)==RendererHash,"Повреждён архив DX11. Проверьте "+path);
-                file.Position=0;
-                return new ZipArchive(file,ZipArchiveMode.Read);
-            } catch {file.Dispose(); throw;}
+        // Only the pinned, verified archives supply paths. Older GD3D11 archives lack the System/ prefix.
+        static void ReadPack(GraphicsPack pack,string file,Action<string,Stream> entry) {
+            Require((File.GetAttributes(file)&FileAttributes.ReparsePoint)==0,"Архив заменён ссылкой.");
+            using(var src=File.OpenRead(file)) {
+                Require(src.Length==pack.Size && Hash(src)==pack.Digest,"Повреждён архив. Проверьте "+file);
+                src.Position=0;
+                if(pack==Dxvk) {
+                    using(var gzip=new GZipStream(src,CompressionMode.Decompress)) {
+                        // Offsets and lengths inside this exact tar. Never extract x64 or unrelated wrappers.
+                        DxvkFile(gzip,4495872,4890638,"d3d11.dll","7406e13d2694244499783d2e9fb1be285b6324890a348137fe5b5042c64b5913",entry);
+                        DxvkFile(gzip,11236864-4495872-4890638,3194894,"dxgi.dll","53defc65dd2e53d05924a960c0891e15692ca8780ed0509a1a7efda71f4d631e",entry);
+                    }
+                } else using(var zip=new ZipArchive(src,ZipArchiveMode.Read)) {
+                    foreach(var e in zip.Entries.Where(x=>x.Name!="")) {
+                        string path=pack==Nightly ? e.FullName : "System/"+e.FullName;
+                        Require(path.StartsWith("System/",StringComparison.Ordinal) || path=="Data/GD3D11_Snow.vdf","Неизвестный путь GD3D11.");
+                        using(var stream=e.Open()) entry(path,stream);
+                    }
+                }
+            }
+        }
+        static void DxvkFile(Stream stream,int skip,int length,string name,string expected,Action<string,Stream> entry) {
+            using(var reader=new BinaryReader(stream,System.Text.Encoding.UTF8,true)) {
+                if(reader.ReadBytes(skip).Length!=skip) throw new EndOfStreamException();
+                using(var data=new MemoryStream(reader.ReadBytes(length))) {
+                    Require(data.Length==length && Hash(data)==expected,"Ошибка распаковки DXVK. Проверьте "+name);
+                    data.Position=0;
+                    entry("System/"+name,data);
+                }
+            }
         }
 
-        internal static bool InstallRenderer(string root,Action<int,string> progress,CancellationToken cancel) {
-            Validate(root,false);
+        // Keep the original bytes, including any non-ASCII comments and unrelated settings.
+        static string SetApi(string text,string api) {
+            var key=Field(text,"Display","GraphicsAPI");
+            if(key!=null) {
+                if(api!=null) return text.Remove(key.Index,key.Length).Insert(key.Index,api);
+                int start=text.LastIndexOf('\n',key.Index-1)+1, end=text.IndexOf('\n',key.Index);
+                return text.Remove(start,(end<0 ? text.Length : end+1)-start);
+            }
+            if(api==null) return text;
+            string nl=text.Contains("\n") && !text.Contains("\r\n") ? "\n" : "\r\n";
+            var display=Regex.Match(text,@"(?im)^[ \t]*\[Display\][^\r\n]*(?:\r?\n|$)");
+            string line="GraphicsAPI="+api+nl;
+            if(!display.Success) return "[Display]"+nl+line+text;
+            return text.Insert(display.Index+display.Length,(display.Value.EndsWith("\n") ? "" : nl)+line);
+        }
+        static void StageApi(string root,string stage,bool hadNightly,int choice,
+                             Dictionary<string,string> before,Dictionary<string,string> after) {
+            bool installing=choice==Nightly11 || choice==Nightly12;
+            if(!hadNightly && !installing) return;
+            string file=GraphicsPath(root,ApiIni,false), backup=GraphicsPath(root,ApiBackup,false);
+            bool exists=File.Exists(file);
+            string raw=exists ? ReadIni(file) : "";
+            string next;
+            if(installing) {
+                if(!hadNightly || !File.Exists(backup)) {
+                    Require(!File.Exists(backup),"Сохраните прежнюю копию настроек вне игры: "+backup);
+                    string original=Path.Combine(stage,"original.ini");
+                    File.WriteAllBytes(original,ByteText.GetBytes(raw));
+                    after.Add(ApiBackup,original);
+                }
+                next=SetApi(raw,choice==Nightly12 ? "D3D12" : "D3D11");
+            } else {
+                if(!File.Exists(backup)) return;
+                before.Add(ApiBackup,Hash(backup));
+                string original=ReadIni(backup);
+                var key=Field(raw,"Display","GraphicsAPI");
+                if(key==null || (key.Value!="D3D11" && key.Value!="D3D12")) return;
+                var previous=Field(original,"Display","GraphicsAPI");
+                next=raw==SetApi(original,key.Value) ? original : SetApi(raw,previous==null ? null : previous.Value);
+            }
+            if(next==raw) return;
+            if(exists) before.Add(ApiIni,Hash(new MemoryStream(ByteText.GetBytes(raw))));
+            if(next.Length==0) return;
+            string prepared=Path.Combine(stage,"settings.ini");
+            File.WriteAllBytes(prepared,ByteText.GetBytes(next));
+            if(installing) Require(GraphicsApi(prepared)==(choice==Nightly12 ? "D3D12" : "D3D11"),
+                "Не удалось задать GraphicsAPI. Проверьте "+file);
+            after.Add(ApiIni,prepared);
+        }
+
+        static void RemoveRenderer(string root,Action<int,string> progress) {
+            ChangeRenderer(root,0,false,progress,CancellationToken.None);
+        }
+        internal static bool ChangeRenderer(string root,int choice,bool dxvk,Action<int,string> progress,CancellationToken cancel) {
+            Require(choice>=0 && choice<RendererNames.Length && (!dxvk || (choice==1 || choice==2)),"Сначала выберите GD3D11.");
+            Validate(root,choice==0);
             CheckClosed(root);
-            if(OwnRenderer(root) || HasProxy(root)) return false;
+            var active=Renderers.Skip(1).Where(p=>File.Exists(p.Receipt(root))).ToList();
+            Require(active.Count<=1,"Найдено несколько резервных архивов GD3D11. Проверьте папку игры.");
+            if(active.Count==0 && HasProxy(root) && choice!=0) return false;
+            if(OwnDxvk(root)) active.Add(Dxvk);
+            var target=new List<GraphicsPack>();
+            int packIndex=choice==Nightly12 ? Nightly11 : choice;
+            if(choice>0) target.Add(Renderers[packIndex]);
+            if(dxvk) target.Add(Dxvk);
+            var add=target.Except(active).ToList();
+            var remove=active.Except(target).ToList();
+            if(add.Count==0 && remove.Count==0 && choice==CurrentRenderer(root)) return false;
+            if(choice>0 && active.Contains(Renderers[packIndex]))
+                Require(HasProxy(root),"Файлы GD3D11 неполны. Выберите «Без GD3D11», затем установите заново.");
             string cache=Path.Combine(root,Cache);
             Directory.CreateDirectory(cache);
             RealFolder(cache);
-            Require(new DriveInfo(Path.GetPathRoot(root)).AvailableFreeSpace>60L*1024*1024,
-                    "Для установки DX11 освободите 60 МБ на диске игры.");
-            Fetch(cache,RendererZip,RendererUrl,RendererSize,RendererHash,
-                n=>progress((int)(70*n/RendererSize),"Загрузка GD3D11 SK9 с GitHub  ·  "+n/1000000+" из 12,8 МБ"),cancel);
-            cancel.ThrowIfCancellationRequested();
-            string zip=Cached(cache,RendererZip), receipt=RendererReceipt(root);
-            string temp=Path.Combine(cache,Guid.NewGuid().ToString("N")+".tmp");
-            using(var archive=OpenRenderer(zip)) {
-                // Do not claim existing files, even when their contents match.
-                foreach(var e in archive.Entries.Where(e=>e.Name!="")) {
-                    string path=RendererTarget(root,e,false);
-                    Require(!File.Exists(path),"Файл уже существует. DX11 не будет перезаписан.\n"+path);
-                }
+            long total=add.Sum(p=>p.Size),done=0;
+            if(add.Count>0) Require(new DriveInfo(Path.GetPathRoot(root)).AvailableFreeSpace>total*4+10*1024*1024,
+                "Недостаточно места для рендерера и временных файлов.");
+            foreach(var pack in add) {
+                string label="Загрузка "+pack.Name+" с GitHub";
+                Fetch(cache,pack.FileName,pack.Url,pack.Size,pack.Digest,
+                    n=>progress((int)(65*(done+n)/total),label),cancel);
+                done+=pack.Size;
             }
-            CheckClosed(root);
-            cancel.ThrowIfCancellationRequested();
-            // Keep the receipt before the first write, so an interrupted install can be undone offline.
-            File.Move(zip,receipt);
-            try {
-                using(var archive=OpenRenderer(receipt)) {
-                    int done=0;
-                    foreach(var e in archive.Entries.Where(e=>e.Name!="").OrderBy(e=>e.FullName==Proxy)) {
-                        if(done%50==0) progress(75+done*24/archive.Entries.Count,"Установка GD3D11 SK9");
-                        string dest=RendererTarget(root,e,true);
-                        e.ExtractToFile(temp);
-                        File.Move(temp,dest);
-                        done++;
-                    }
-                }
-            } catch {
-                RemoveRenderer(root,delegate {},zip);
-                throw;
-            } finally {File.Delete(temp);}
-            if(!Directory.EnumerateFileSystemEntries(cache).Any()) Directory.Delete(cache);
-            return true;
-        }
 
-        static void RemoveRenderer(string root,Action<int,string> progress,string retry=null) {
-            string receipt=RendererReceipt(root);
-            var remove=new List<KeyValuePair<string,string>>();
-            using(var archive=OpenRenderer(receipt)) {
-                progress(0,"Проверка файлов GD3D11 SK9");
-                foreach(var entry in archive.Entries.Where(e=>e.Name!="").OrderByDescending(e=>e.FullName==Proxy)) {
-                    string path=RendererTarget(root,entry,false);
-                    if(!File.Exists(path)) continue;
-                    string expected;
-                    using(var src=entry.Open()) expected=Hash(src);
-                    Require(expected==Hash(path),"Файл DX11 изменён. Перед откатом переместите его из игры.\n"+path);
-                    remove.Add(new KeyValuePair<string,string>(entry.FullName,expected));
-                }
-                CheckClosed(root);
-                progress(5,"Откат GD3D11 SK9");
-                foreach(var item in remove) {
-                    var path=RendererTarget(root,archive.GetEntry(item.Key),false);
-                    Require(Hash(path)==item.Value,"Во время отката изменился "+path);
-                    File.Delete(path);
-                }
+            var before=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            var after=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            foreach(var pack in remove) {
+                progress(66,"Проверка "+pack.Name);
+                ReadPack(pack,pack.Receipt(root),(name,input)=>{
+                    cancel.ThrowIfCancellationRequested();
+                    string path=GraphicsPath(root,name,false);
+                    if(!File.Exists(path)) return;
+                    string expected=Hash(input);
+                    Require(Hash(path)==expected,"Файл изменён. Перед заменой переместите его из игры.\n"+path);
+                    before.Add(name,expected);
+                });
+                before.Add(Path.GetFileName(pack.Receipt(root)),pack.Digest);
             }
-            if(retry==null) File.Delete(receipt);
-            else File.Move(receipt,retry);
+            string stage=Path.Combine(cache,Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(stage);
+            bool retain=false;
+            try {
+                foreach(var pack in add) {
+                    progress(70,"Подготовка "+pack.Name);
+                    string file=Cached(cache,pack.FileName);
+                    ReadPack(pack,file,(name,input)=>{
+                        cancel.ThrowIfCancellationRequested();
+                        string path=GraphicsPath(root,name,false);
+                        Require(!File.Exists(path) || before.ContainsKey(name),"Сторонний файл не будет заменён.\n"+path);
+                        string dest=Path.Combine(stage,after.Count+".new");
+                        using(var output=new FileStream(dest,FileMode.CreateNew,FileAccess.Write)) input.CopyTo(output);
+                        after.Add(name,dest);
+                    });
+                    after.Add(Path.GetFileName(pack.Receipt(root)),file);
+                }
+                StageApi(root,stage,active.Contains(Nightly),choice,before,after);
+                CheckClosed(root);
+                cancel.ThrowIfCancellationRequested();
+                progress(75,"Применение настроек графики");
+                var undo=new Stack<Action>();
+                try {
+                    int count=0;
+                    foreach(var pair in before.OrderByDescending(x=>x.Key=="System/ddraw.dll")) {
+                        string path=GraphicsPath(root,pair.Key,false),old=Path.Combine(stage,count+++".old");
+                        Require(Hash(path)==pair.Value,"Во время замены изменился "+path);
+                        File.Move(path,old);
+                        undo.Push(()=>File.Move(old,path));
+                    }
+                    foreach(var pair in after.OrderBy(x=>x.Key=="System/ddraw.dll")) {
+                        string path=GraphicsPath(root,pair.Key,true),src=pair.Value;
+                        File.Move(src,path);
+                        undo.Push(()=>File.Move(path,src));
+                        if(++count%50==0) progress(75+count*24/(before.Count+after.Count),"Установка GD3D11");
+                    }
+                    progress(100,"Настройки графики применены");
+                } catch {
+                    retain=true;
+                    while(undo.Count>0) undo.Pop()();
+                    retain=false;
+                    throw;
+                }
+            } finally {
+                if(!retain) Directory.Delete(stage,true);
+                if(!Directory.EnumerateFileSystemEntries(cache).Any()) Directory.Delete(cache);
+            }
+            return true;
         }
     }
 }
