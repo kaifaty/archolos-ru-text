@@ -42,7 +42,9 @@ namespace ArcholosRu {
                             int u=x0+x,v=y0+y;
                             int block=src+((v/4)*(pitch/4)+u/4)*16;
                             int bit=((v%4)*4+u%4)*4;
-                            mask[y+1,x+1]=(byte)((vdf[block+bit/8]>>(bit%8))&15);
+                            // Nonzero layout samples replace thin Cyrillic descenders before outlining.
+                            byte ink=output[dst+4*(y*stride+x)];
+                            mask[y+1,x+1]=ink==0 ? (byte)((vdf[block+bit/8]>>(bit%8))&15) : ink;
                         }
                         for(int y=0;y<h;y++) for(int x=0;x<targetWidth;x++) {
                             int outline=0;
