@@ -8,7 +8,7 @@ using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
 [assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0 в Steam.")]
-[assembly: AssemblyVersion("2.0.1.15")]
+[assembly: AssemblyVersion("2.0.1.19")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
@@ -18,7 +18,8 @@ namespace ArcholosRu {
         readonly Button graphics=new Button {UseVisualStyleBackColor=true};
         readonly Label graphicsHint=new Label();
         readonly Label gpu=new Label {AutoEllipsis=true};
-        readonly CheckBox[] plugins=Installer.Plugins.Select(p=>new CheckBox {Text=p.Caption}).ToArray();
+        readonly ToolTip pluginTips=new ToolTip {AutoPopDelay=12000};
+        readonly CheckBox[] plugins=Installer.Plugins.Select(p=>new CheckBox()).ToArray();
         readonly RadioButton[] limits=Installer.FrameLimits.Select(f=>new RadioButton {
             Text=f=="0" ? "Без ограничений" : f, Tag=f, AutoSize=true
         }).ToArray();
@@ -41,7 +42,13 @@ namespace ArcholosRu {
             using(var gate=new Mutex(false,@"Local\ArcholosRU27583160A")) {
                 try { if (!gate.WaitOne(restarted ? 20000 : 0)) { MessageBox.Show("Установщик уже открыт."); return; } }
                 catch(AbandonedMutexException) { }
-                if(restarted) Installer.CleanPrevious(args[1]);
+                if(restarted) {
+                    Installer.CleanPrevious(args[1]);
+                    window.Shown+=delegate {
+                        if(window.game.TextLength>0 && Installer.Installed(window.game.Text))
+                            window.EnsureShortcut();
+                    };
+                }
                 try { Application.Run(window); }
                 finally { gate.ReleaseMutex(); }
             }
@@ -71,7 +78,7 @@ namespace ArcholosRu {
             AutoScaleDimensions=new SizeF(96,96);
             AutoScaleMode=AutoScaleMode.Dpi;
             const int shift=56;
-            int extraHeight=26*plugins.Length+25+48+shift;
+            int extraHeight=26*((plugins.Length+1)/2)+25+48+shift;
             FormBorderStyle=FormBorderStyle.FixedDialog; MaximizeBox=false;
             AutoScroll=true;
             ClientSize=new Size(650,513+extraHeight);
@@ -143,7 +150,7 @@ namespace ArcholosRu {
             limits[0].Checked=true;
             Note(fields,"Плагины Union  ·  снимите флажок для удаления",0,242+shift,582,23,new Font(Font,FontStyle.Bold),Ink);
             for(int i=0;i<plugins.Length;i++) {
-                plugins[i].SetBounds(0,266+shift+i*26,585,25);
+                plugins[i].SetBounds((i%2)*295,266+shift+(i/2)*26,290,25);
                 fields.Controls.Add(plugins[i]);
             }
             Note(fields,"Менять язык в Steam не нужно. Старые русские архивы 1.2.11 сохранятся для отката. Нужно до 2,56 ГБ, для графики ещё до 300 МБ.",0,203+extraHeight,582,51,Font,Ink);
@@ -176,6 +183,15 @@ namespace ArcholosRu {
                     if (!IsDisposed) release.Text="Проверка обновлений недоступна  ·  Открыть GitHub";
                 }
             };
+        }
+        void EnsureShortcut() {
+            try {
+                Installer.CreateDesktopShortcut(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                                                Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory));
+            } catch(Exception e) {
+                MessageBox.Show(this,"Не удалось создать или обновить ярлык на рабочем столе.\n"+e.Message,
+                                Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            }
         }
         async Task UpdateInstaller() {
             if(busy || update==null) return;
@@ -288,7 +304,9 @@ namespace ArcholosRu {
                 bool other=game.TextLength>0 && !own && Installer.OtherPlugin(game.Text,p);
                 plugins[i].Enabled=game.TextLength>0 && !other;
                 plugins[i].Checked=own || other;
-                plugins[i].Text=other ? p.Name+"  ·  установлен отдельно" : p.Caption;
+                plugins[i].Text=other ? p.Label.Split('·')[0].Trim()+" (сторонний)" : p.Label;
+                plugins[i].AccessibleDescription=p.Caption;
+                pluginTips.SetToolTip(plugins[i],p.Caption+(other ? "\nУстановлен отдельно. Управление недоступно." : ""));
                 withPlugins|=own;
             }
             restore.Visible=restore.Enabled=installed || managed || withPlugins;
@@ -336,6 +354,7 @@ namespace ArcholosRu {
             try {
                 string result=graphicsOnly ? "" : await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token,fps));
                 if (undo) limits[0].Checked=true;
+                else if(!graphicsOnly) EnsureShortcut();
                 if(!graphicsOnly && !undo && (selected.Length>0 || Installer.Plugins.Any(p=>Installer.OwnPlugin(root,p)))) {
                     action.Text="Отменить загрузку плагинов";
                     action.Enabled=true;

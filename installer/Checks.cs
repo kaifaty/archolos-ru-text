@@ -66,7 +66,7 @@ class Checks {
         string correct=File.ReadAllText(manifest);
         string link="https://github.com/kaifaty/archolos-ru-text/releases/tag/";
         Check(!Installer.NewerRelease(link+Installer.Tag) && !Installer.NewerRelease(link+"v2.0.1.27583160.2") &&
-              Installer.NewerRelease(link+"v2.0.1.27583160.13") && Installer.NewerRelease(link+"v2.0.2.27583161"),"Release versions");
+              Installer.NewerRelease(link+"v2.0.1.27583160.99") && Installer.NewerRelease(link+"v2.0.2.27583161"),"Release versions");
         var metadata="{\"tag_name\":\"v2.0.2.27583161\",\"draft\":false,\"prerelease\":false,\"assets\":["+
             "{\"name\":\"Archolos-RU-Setup.exe\",\"state\":\"uploaded\",\"size\":81920,\"digest\":\"sha256:"+new string('a',64)+
             "\",\"browser_download_url\":\"https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.2.27583161/Archolos-RU-Setup.exe\"}]}";
@@ -202,15 +202,67 @@ class Checks {
             try {Installer.ChangePlugins(root,all,delegate{},CancellationToken.None);throw new Exception("Conflicting slot backup enabled");}
             catch(InvalidDataException){}
             File.WriteAllText(ini,baseIni,bytes);
-            Check(Installer.ChangePlugins(root,all,delegate{},CancellationToken.None),"Missing plugins");
+            Installer.PluginCache=Path.Combine(scratch,"Union");
+            var oldProxy=System.Net.WebRequest.DefaultWebProxy;
+            var stalled=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
+            stalled.Start();
+            try {
+                // Both primary hosts stall. Only the authors' Drive links can complete.
+                var blocked=new System.Net.WebProxy("http://"+stalled.LocalEndpoint,false,
+                    new[]{@"^https://drive\.usercontent\.google\.com", @"^https://[^/]+\.googleusercontent\.com"});
+                System.Net.WebRequest.DefaultWebProxy=blocked;
+                int primary=0;
+                Check(Installer.ChangePlugins(root,all,(pct,msg)=>{
+                    if(pct==0 && (msg.StartsWith("Sefaris") || msg.StartsWith("World of Players"))) primary++;
+                },CancellationToken.None),"Missing plugins");
+                Check(primary==2,"Repeated timeout");
+                foreach(var p in all)
+                    Check(Installer.OwnPlugin(root,p) && Sum(Path.Combine(data,p.Name))==p.DriveDigest &&
+                        Sum(Path.Combine(Installer.PluginCache,p.Name))==p.DriveDigest,"Wrong mirror plugin "+p.Name);
+                Console.WriteLine("PASS both primary hosts stalled, 9 author downloads, pinned hashes");
+                Installer.ChangePlugins(root,none,delegate{},CancellationToken.None);
+                System.Net.WebRequest.DefaultWebProxy=new System.Net.WebProxy("http://"+stalled.LocalEndpoint);
+                int hits=0;
+                Installer.ChangePlugins(root,all,(pct,msg)=>{
+                    if(msg.StartsWith("Локальный кеш")) hits++;
+                },CancellationToken.None);
+                Check(hits==all.Length,"Offline plugin cache miss");
+                Installer.ChangePlugins(root,none,delegate{},CancellationToken.None);
+                File.WriteAllText(Path.Combine(Installer.PluginCache,first.Name),"corrupt");
+                using(var cancelled=new CancellationTokenSource()) {
+                    try {
+                        Installer.ChangePlugins(root,all.Take(1),(pct,msg)=>cancelled.Cancel(),cancelled.Token);
+                        throw new Exception("Cancellation ignored");
+                    } catch(OperationCanceledException){}
+                }
+                Check(!File.Exists(foreign) && !Installer.OwnPlugin(root,first),"Corrupt cache installed");
+                Console.WriteLine("PASS offline reinstall, corrupt cache refusal and cancellation");
+            } finally {
+                System.Net.WebRequest.DefaultWebProxy=oldProxy;
+                stalled.Stop();
+            }
+            Installer.ChangePlugins(root,all.Take(1),delegate{},CancellationToken.None);
+            Check(Sum(Path.Combine(Installer.PluginCache,first.Name))==first.Digest,"Cache not repaired");
+            Installer.ChangePlugins(root,none,delegate{},CancellationToken.None);
+            Installer.PluginCache=Path.Combine(scratch,"Primary");
+            Check(Installer.ChangePlugins(root,all,delegate{},CancellationToken.None),"Missing primary plugins");
             foreach(var p in all)
-                Check(Installer.OwnPlugin(root,p) && Sum(Path.Combine(data,p.Name))==p.Digest,"Wrong plugin "+p.Name);
+                Check(Installer.OwnPlugin(root,p) && p.Accepts(Sum(Path.Combine(data,p.Name))),"Wrong plugin "+p.Name);
             Check(!Installer.ChangePlugins(root,all,delegate{},CancellationToken.None),"Redundant change");
             Check(Quiet(ini).Contains("BackupToSlotMax=1\r\n") && Quiet(ini).Contains("BackupToDirLimit=10"),"Unsafe save settings");
             Installer.ChangePlugins(root,all.Skip(1),delegate{},CancellationToken.None);
             Check(!File.Exists(foreign) && all.Skip(1).All(p=>Installer.OwnPlugin(root,p)),"Independent selection");
             Installer.ChangePlugins(root,all.Take(1),delegate{},CancellationToken.None);
             Check(File.Exists(foreign) && all.Skip(1).All(p=>!File.Exists(Path.Combine(data,p.Name))),"Removal");
+            foreach(var p in all.Skip(4)) {
+                Installer.ChangePlugins(root,new[]{first,p},delegate{},CancellationToken.None);
+                foreach(var option in all) {
+                    bool expected=option==first || option==p;
+                    Check(Installer.OwnPlugin(root,option)==expected &&
+                          File.Exists(Path.Combine(data,option.Name))==expected,"Independent toggle "+option.Name);
+                }
+            }
+            Installer.ChangePlugins(root,all.Take(1),delegate{},CancellationToken.None);
             var copy=Path.Combine(scratch,"copy.vdf");
             File.Copy(foreign,copy);
             File.WriteAllText(foreign,"edit");

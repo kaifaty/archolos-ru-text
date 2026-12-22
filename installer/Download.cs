@@ -10,7 +10,7 @@ namespace ArcholosRu {
     internal static partial class Installer {
         const string Releases="https://github.com/kaifaty/archolos-ru-text/releases/";
         internal const string Latest=Releases+"latest";
-        internal const string Tag="v2.0.1.27583160.12";
+        internal const string Tag="v2.0.1.27583160.16";
         const string TextRelease=Releases+"download/v2.0.1.27583160.9/";
         const string FontRelease=Releases+"download/v2.0.1.27583160.4/";
         const string SpeechRelease="https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.27571737/";
@@ -34,17 +34,25 @@ namespace ArcholosRu {
             Require(!File.Exists(file) || (File.GetAttributes(file)&FileAttributes.ReparsePoint)==0,"Недопустимая ссылка в папке загрузки.");
             return file;
         }
-        static void Transfer(string url,string file,long total,Action<long> tick,CancellationToken cancel,bool newFile=false) {
-            long start=!newFile && File.Exists(file) ? new FileInfo(file).Length : 0;
+        // A stalled HTTPS proxy can outlive HttpWebRequest.Timeout during CONNECT.
+        static WebResponse PluginResponse(HttpWebRequest req) {
+            var pending=req.BeginGetResponse(null,null);
+            using(var ready=pending.AsyncWaitHandle) {
+                if(!ready.WaitOne(req.Timeout)) req.Abort();
+                return req.EndGetResponse(pending);
+            }
+        }
+        static void Transfer(string url,string file,long total,Action<long> tick,CancellationToken cancel,bool newFile=false,bool plugin=false) {
+            long start=!newFile && !plugin && File.Exists(file) ? new FileInfo(file).Length : 0;
             if(start>=total) start=0;
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
             var req=(HttpWebRequest)WebRequest.Create(url);
             req.UserAgent="Archolos-RU-Setup/"+Tag;
-            req.Timeout=30000;
-            req.ReadWriteTimeout=45000;
+            req.Timeout=plugin?6000:30000;
+            req.ReadWriteTimeout=plugin?8000:45000;
             if(start>0) req.AddRange(start);
             using(cancel.Register(req.Abort))
-            using(var response=(HttpWebResponse)req.GetResponse()) {
+            using(var response=(HttpWebResponse)(plugin?PluginResponse(req):req.GetResponse())) {
                 Require(response.ResponseUri.Scheme=="https","Ожидалось защищённое соединение HTTPS.");
                 if(response.StatusCode==HttpStatusCode.OK) start=0;
                 else Require(response.StatusCode==HttpStatusCode.PartialContent &&
@@ -68,19 +76,19 @@ namespace ArcholosRu {
                 }
             }
         }
-        static void Fetch(string dir,string name,string url,long total,string expected,Action<long> tick,CancellationToken cancel) {
+        static void Fetch(string dir,string name,string url,long total,string expected,Action<long> tick,CancellationToken cancel,bool plugin=false) {
             string file=Cached(dir,name);
             for(int attempt=0;;attempt++) {
                 cancel.ThrowIfCancellationRequested();
                 try {
-                    if(!File.Exists(file) || new FileInfo(file).Length!=total)
-                        Transfer(url,file,total,tick,cancel);
+                    if(plugin || !File.Exists(file) || new FileInfo(file).Length!=total)
+                        Transfer(url,file,total,tick,cancel,plugin:plugin);
                     if(Hash(file)==expected) return;
                     File.Delete(file);
                     throw new IOException("Не совпала контрольная сумма SHA-256.");
                 } catch(Exception e) {
                     cancel.ThrowIfCancellationRequested();
-                    if(attempt==2 || !(e is IOException || e is WebException))
+                    if(plugin || attempt==2 || !(e is IOException || e is WebException))
                         throw new IOException("Не удалось получить "+name+" с "+new Uri(url).Host+". "+e.Message+
                             "\nПроверьте соединение и повторите установку. Загруженные части сохранены.",e);
                     if(cancel.WaitHandle.WaitOne(1200*(attempt+1))) cancel.ThrowIfCancellationRequested();
