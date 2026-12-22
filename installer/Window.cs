@@ -8,13 +8,16 @@ using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
 [assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0 в Steam.")]
-[assembly: AssemblyVersion("2.0.1.13")]
+[assembly: AssemblyVersion("2.0.1.14")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
         readonly TextBox game = new TextBox(), bundle = new TextBox();
         readonly CheckBox reactions = new CheckBox(), renderer = new CheckBox();
         readonly CheckBox[] plugins=Installer.Plugins.Select(p=>new CheckBox {Text=p.Caption}).ToArray();
+        readonly RadioButton[] limits=Installer.FrameLimits.Select(f=>new RadioButton {
+            Text=f=="0" ? "Без ограничений" : f, Tag=f, AutoSize=true
+        }).ToArray();
         readonly ProgressBar bar = new ProgressBar();
         readonly Label status = new Label();
         readonly Button action = new Button(), restore = new Button();
@@ -63,7 +66,7 @@ namespace ArcholosRu {
             Font=new Font("Segoe UI",10F);
             AutoScaleDimensions=new SizeF(96,96);
             AutoScaleMode=AutoScaleMode.Dpi;
-            int extraHeight=26*plugins.Length+25;
+            int extraHeight=26*plugins.Length+25+48;
             ClientSize=new Size(650,513+extraHeight);
             FormBorderStyle=FormBorderStyle.FixedDialog; MaximizeBox=false;
             BackColor=Color.FromArgb(248,246,241); ForeColor=Ink;
@@ -101,9 +104,22 @@ namespace ArcholosRu {
             reactions.Text="Установить также 274 синтетические реакции";
             reactions.Checked=true; reactions.SetBounds(0,134,582,27); fields.Controls.Add(reactions);
             renderer.SetBounds(0,164,582,27); fields.Controls.Add(renderer);
-            Note(fields,"Плагины Union  ·  снимите флажок для удаления",0,194,582,23,new Font(Font,FontStyle.Bold),Ink);
+            Note(fields,"Лимит FPS",0,195,99,25,new Font(Font,FontStyle.Bold),Ink);
+            var hint=new Label();
+            hint.SetBounds(0,218,585,23); fields.Controls.Add(hint);
+            for (int i=0;i<limits.Length;i++) {
+                limits[i].Location=new Point(108+i*92,193);
+                fields.Controls.Add(limits[i]);
+            }
+            limits[0].CheckedChanged+=delegate {
+                hint.ForeColor=limits[0].Checked ? Ink : Color.FromArgb(153,54,18);
+                hint.Text=limits[0].Checked ? "Разработчики рекомендуют играть при 60 FPS." :
+                    "Выше 60 FPS возможны сбои физики, анимаций и подъёма на уступы.";
+            };
+            limits[0].Checked=true;
+            Note(fields,"Плагины Union  ·  снимите флажок для удаления",0,242,582,23,new Font(Font,FontStyle.Bold),Ink);
             for(int i=0;i<plugins.Length;i++) {
-                plugins[i].SetBounds(0,218+i*26,585,25);
+                plugins[i].SetBounds(0,266+i*26,585,25);
                 fields.Controls.Add(plugins[i]);
             }
             Note(fields,"Менять язык в Steam не нужно. Старые русские архивы 1.2.11 сохранятся для отката. Нужно до 2,56 ГБ, для DX11 ещё 60 МБ.",0,203+extraHeight,582,51,Font,Ink);
@@ -168,18 +184,32 @@ namespace ArcholosRu {
         }
         async void SelectGame() {
             renderer.Checked=false;
+            limits[0].Checked=true;
             UpdateState();
             string root=game.Text;
             if (root.Length==0) return;
+            foreach (var limitButton in limits) limitButton.Enabled=false;
+            action.Enabled=false;
             try {
+                string limit="60";
                 bool? selected=await Task.Run(()=> {
                     Installer.Validate(root,false);
-                    return Installer.Installed(root) ? (bool?)Installer.UsesReactions(root) : null;
+                    if (!Installer.Installed(root)) return (bool?)null;
+                    limit=Installer.FrameLimit(root);
+                    return (bool?)Installer.UsesReactions(root);
                 });
-                if (selected.HasValue && !IsDisposed && !busy && root==game.Text) reactions.Checked=selected.Value;
+                if (selected.HasValue && !IsDisposed && !busy && root==game.Text) {
+                    reactions.Checked=selected.Value;
+                    limits[Array.IndexOf(Installer.FrameLimits,limit)].Checked=true;
+                }
             }
             catch(Exception e) {
                 if (!IsDisposed && !busy && root==game.Text) status.Text=e.Message;
+            } finally {
+                if (!IsDisposed && root==game.Text) {
+                    foreach (var limitButton in limits) limitButton.Enabled=true;
+                    if (!busy) action.Enabled=bundle.TextLength>0;
+                }
             }
         }
         void UpdateState() {
@@ -211,7 +241,7 @@ namespace ArcholosRu {
             UpdateStatus();
         }
         void UpdateStatus() {
-            status.Text=game.TextLength>0 && Installer.Installed(game.Text) ? "Закройте игру. Загрузятся только изменившиеся или недостающие файлы. Настройки и резервная копия сохранятся." :
+            status.Text=game.TextLength>0 && Installer.Installed(game.Text) ? "Закройте игру. Загрузятся только изменившиеся или недостающие файлы. Выбранный лимит FPS применится при обновлении." :
                 game.TextLength==0 ? "Укажите папку Архолоса в библиотеке Steam." :
                 bundle.Text==Online ? "Закройте игру. Текст, шрифты и озвучка загрузятся с GitHub. Через «Обзор…» можно выбрать локальный ZIP." :
                 "Закройте игру. Файлы ZIP будут проверены перед установкой. Прежние версии сохранятся для отката.";
@@ -230,6 +260,7 @@ namespace ArcholosRu {
             }
             string root=game.Text, zip=bundle.Text==Online ? null : bundle.Text;
             bool extra=reactions.Checked, undo=sender==restore;
+            string fps=(string)limits.Single(option=>option.Checked).Tag;
             var selected=Installer.Plugins.Where((p,i)=>plugins[i].Enabled && plugins[i].Checked).ToArray();
             bool dx=renderer.Enabled && renderer.Checked;
             string prompt=Installer.OwnRenderer(root) ? "Удалить установленный программой GD3D11 и откатить русификатор?" : "Вернуть прежние файлы и настройки?";
@@ -241,7 +272,8 @@ namespace ArcholosRu {
             if (!undo && zip==null) { action.Text="Отменить загрузку"; action.Enabled=true; }
             bar.Value=0;status.Text="Проверка сборки игры…";
             try {
-                string result=await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token));
+                string result=await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token,fps));
+                if (undo) limits[0].Checked=true;
                 if(!undo && (selected.Length>0 || Installer.Plugins.Any(p=>Installer.OwnPlugin(root,p)))) {
                     action.Text="Отменить загрузку плагинов";
                     action.Enabled=true;

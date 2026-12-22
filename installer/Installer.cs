@@ -206,6 +206,17 @@ namespace ArcholosRu {
             Require(raw.Length<4000000 && Array.IndexOf(raw,(byte)0)<0,"Неизвестная кодировка " + Path.GetFileName(file));
             return ByteText.GetString(raw);
         }
+        internal static readonly string[] FrameLimits = { "60", "90", "120", "0" };
+        internal static string FrameLimit(string root) {
+            var limit=Field(ReadIni(Target(root,"SystemPack.ini")),"PARAMETERS","FPS_Limit");
+            return limit!=null && FrameLimits.Contains(limit.Value) ? limit.Value : "60";
+        }
+        static string SetLimit(string text,string value,string expected=null) {
+            var limit=Field(text,"PARAMETERS","FPS_Limit");
+            if (expected!=null && (limit==null || expected!=limit.Value)) return text;
+            Require(limit!=null,"В SystemPack.ini нет FPS_Limit в разделе [PARAMETERS]. Нужна стандартная конфигурация игры.");
+            return text.Remove(limit.Index,limit.Length).Insert(limit.Index,value);
+        }
         static string Config(string name,string text,string original) {
             foreach(var opt in Options.Where(o=>o[0]==name)) {
                 Group g=Field(text,opt[1],opt[2]);
@@ -281,8 +292,10 @@ namespace ArcholosRu {
         }
         static string[][] ReadPlan(string backup) {
             RealFolder(backup);
+            // Only SystemPack.ini can have a fourth field: the last FPS limit written by setup.
             var plan=File.ReadAllLines(Path.Combine(backup,"plan.txt"),Encoding.UTF8).Select(l=>l.Split('\t')).ToArray();
-            Require(plan.Length>0 && plan.Length<=Known.Length && plan.All(a=>a.Length==3 && Known.Contains(a[0])) &&
+            Require(plan.Length>0 && plan.Length<=Known.Length && plan.All(a=>
+                    (a.Length==3 || (a.Length==4 && a[0]=="SystemPack.ini" && FrameLimits.Contains(a[3]))) && Known.Contains(a[0])) &&
                     plan.Select(a=>a[0]).Distinct().Count()==plan.Length, "Повреждён список восстановления.");
             foreach (string name in LegacyFiles)
                 Require(!File.Exists(Path.Combine(backup,name+".old")) || plan.Any(row=>row[0]==name),
@@ -302,15 +315,20 @@ namespace ArcholosRu {
             var journal=update ? previous.ToList() : plan;
             if (update) {
                 foreach(var item in plan) {
-                    var row=journal.Find(a=>a[0]==item[0]);
-                    if (row==null) journal.Add(item);
-                    else row[2]=item[2];
+                    int index=journal.FindIndex(a=>a[0]==item[0]);
+                    if (index<0) journal.Add(item);
+                    else {
+                        var replacement=(string[])item.Clone();
+                        replacement[1]=journal[index][1];
+                        journal[index]=replacement;
+                    }
                 }
             }
             File.WriteAllLines(Path.Combine(staging,"plan.txt"),journal.Select(a=>String.Join("\t",a)),Encoding.UTF8);
             if (!update) Directory.Move(staging,backup);
             string source=update ? staging : backup;
             int done=0;
+            bool addedSystemBackup=false;
             try {
                 for (;done<plan.Count;done++) {
                     cancel.ThrowIfCancellationRequested();
@@ -321,9 +339,15 @@ namespace ArcholosRu {
                     else if (item[1]=="-") File.Move(src,dest);
                     else File.Replace(src,dest,Path.Combine(source,name+".old"));
                 }
+                // Older installs may have left SystemPack.ini unchanged and never backed it up.
+                if (update && plan.Any(a=>a[0]=="SystemPack.ini") && !previous.Any(a=>a[0]=="SystemPack.ini")) {
+                    File.Copy(Path.Combine(staging,"SystemPack.ini.old"),Path.Combine(backup,"SystemPack.ini.old"));
+                    addedSystemBackup=true;
+                }
                 if (update) File.Replace(Path.Combine(staging,"plan.txt"),Path.Combine(backup,"plan.txt"),null);
             } catch (Exception installError) {
                 try {
+                    if (addedSystemBackup) File.Delete(Path.Combine(backup,"SystemPack.ini.old"));
                     if (!update) Restore(root,delegate {},false);
                     while (update && done>0) {
                         var item=plan[--done];
@@ -339,7 +363,8 @@ namespace ArcholosRu {
                 throw new IOException("Изменения отменены. " + installError.Message);
             }
         }
-        internal static string Install(string root, string zip, bool reactions, Action<int,string> progress, CancellationToken cancel=default(CancellationToken)) {
+        internal static string Install(string root, string zip, bool reactions, Action<int,string> progress, CancellationToken cancel=default(CancellationToken), string fps="60") {
+            Require(FrameLimits.Contains(fps),"Выберите допустимый лимит FPS.");
             Validate(root,false);
             CheckClosed(root);
             bool online=String.IsNullOrEmpty(zip);
@@ -379,8 +404,7 @@ namespace ArcholosRu {
                 Require(before!="-","Во время проверки исчез " + name);
                 legacy.Add(new[]{name,before,"-"});
             }
-            if (update && plan.Count==0 && legacy.Count==0) return "Все файлы русификатора актуальны. Загрузка не нужна.";
-            Require(online || File.Exists(zip),"Выберите полный ZIP русификатора с шрифтом Train Studio.");
+            Require(online || plan.Count==0 || File.Exists(zip),"Выберите полный ZIP русификатора с шрифтом Train Studio.");
             var staging=Path.Combine(root,"ARU-"+Guid.NewGuid().ToString("N").Substring(0,12));
             Require(Path.Combine(backup,Reactions+".undo").Length<260,"Слишком длинный путь к игре для Windows. Выберите более короткий путь к библиотеке Steam.");
             Require(!Directory.Exists(staging),"Папка временной установки уже занята. Повторите попытку.");
@@ -410,14 +434,14 @@ namespace ArcholosRu {
                         File.Move(Cached(cache,row[0]),Path.Combine(staging,row[0]+".new"));
                     if (!Directory.EnumerateFileSystemEntries(cache).Any()) Directory.Delete(cache);
                 }
-                if (!update) {
-                    foreach (string name in Settings) {
-                        string dest=Target(root,name), scratch=Path.Combine(staging,name+".new");
-                        string before=Hash(dest), raw=ReadIni(dest), changed=Config(name,raw,null);
-                        if (changed==raw) continue;
-                        File.WriteAllBytes(scratch,ByteText.GetBytes(changed));
-                        plan.Add(new[]{name,before,Hash(scratch)});
-                    }
+                foreach (string name in Settings) {
+                    if (update && name!="SystemPack.ini") continue;
+                    string dest=Target(root,name), scratch=Path.Combine(staging,name+".new");
+                    string before=Hash(dest), raw=ReadIni(dest), changed=update ? raw : Config(name,raw,null);
+                    if (name=="SystemPack.ini") changed=SetLimit(changed,fps);
+                    if (changed==raw) continue;
+                    File.WriteAllBytes(scratch,ByteText.GetBytes(changed));
+                    plan.Add(name=="SystemPack.ini" ? new[]{name,before,Hash(scratch),fps} : new[]{name,before,Hash(scratch)});
                 }
                 // Move originals only after all replacement files have been verified.
                 plan.InsertRange(0,legacy);
@@ -433,7 +457,7 @@ namespace ArcholosRu {
             }
             if (legacy.Count>0) return "Русификатор установлен. Файлы прежней русской версии сохранены в папке " +
                 Path.GetFileName(backup) + ". Вернуть их можно кнопкой «Откатить установку».";
-            return update ? "Обновление завершено. Настройки игры и исходная резервная копия сохранены." :
+            return update ? "Обновление завершено. Исходная резервная копия сохранена." :
                 "Готово. Запускайте «Архолос» через Steam. Для отката сохраните программу.";
         }
         internal static string Restore(string root, Action<int,string> progress,bool renderer=true) {
@@ -451,6 +475,7 @@ namespace ArcholosRu {
                 string name=plan[i][0], before=plan[i][1], after=plan[i][2];
                 string file=Target(root,name), old=Path.Combine(backup,name+".old");
                 bool ini=Settings.Contains(name);
+                string fps=plan[i].Length==4 ? plan[i][3] : null;
                 progress(i*70/plan.Length,"Проверка  ·  " + name);
                 if (LegacyFiles.Contains(name)) {
                     string present=Hash(file);
@@ -472,9 +497,13 @@ namespace ArcholosRu {
                     if(before=="-") { File.Delete(file); return; }
                     string undo=Path.Combine(backup,name+".undo");
                     if (File.Exists(undo)) File.Delete(undo); // Uncommitted copy from a previous restore attempt.
-                    if (ini && current!=after && current!="-") {
-                        string live=ReadIni(file);
-                        string edited=Config(name,live,ReadIni(old));
+                    if (ini && (current!=after || fps!=null) && current!="-") {
+                        string live=ReadIni(file), original=ReadIni(old);
+                        string edited=Config(name,live,original);
+                        if (fps!=null) {
+                            var saved=Field(original,"PARAMETERS","FPS_Limit");
+                            if (saved!=null) edited=SetLimit(edited,saved.Value,fps);
+                        }
                         if (live==edited) return;
                         using(var f=new FileStream(undo,FileMode.CreateNew,FileAccess.Write)) {
                             byte[] bytes=ByteText.GetBytes(edited);
