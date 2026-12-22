@@ -166,7 +166,7 @@ namespace ArcholosRu {
             string cache=Path.Combine(root,Cache);
             if(add.Length>0) {
                 Require(File.Exists(Path.Combine(root,"Data","Union.vdf")) && File.Exists(Path.Combine(root,"System","Union.patch")) &&
-                    File.Exists(Path.Combine(root,"Data","KM_Plugins.mod")),"Нет штатных файлов Union. Проверьте файлы «Архолоса» в Steam.");
+                    File.Exists(Path.Combine(root,"Data","KM_Plugins.mod")),"Нет штатных файлов Union. Проверьте целостность файлов «Архолоса».");
                 Group vdfs=Field(ReadIni(Target(root,"SystemPack.ini")),"PLUGINS","UseVDFS");
                 Require(vdfs!=null && (vdfs.Value=="1" || vdfs.Value.Equals("true",StringComparison.OrdinalIgnoreCase)),"В SystemPack.ini отключён UseVDFS.");
                 if(add.Any(p=>p.Name=="zSavesBackuper.vdf")) {

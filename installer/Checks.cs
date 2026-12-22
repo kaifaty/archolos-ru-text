@@ -348,6 +348,26 @@ class Checks {
                 Sum(proxy)=="0cf17f1365a0ba9495f631f41fe5cc9f4b40587d8f232901439aecc9ad0920f6","Nightly layout");
             string dx12Ini=initialIni.Replace("Vulkan","D3D12");
             Check(File.ReadAllText(ownSettings)==dx12Ini && Installer.CurrentRenderer(root)==Installer.Nightly12,"Automatic DX12");
+            string lightBackup=Path.Combine(root,"Archolos-RU-restore-DX12-Light.ini");
+            string custom=dx12Ini+"[General]\r\nHDRToneMap=4\r\nExposure=1.30 ; custom\r\nEnableGodRays=1\r\n";
+            File.WriteAllText(lightBackup,custom);
+            File.WriteAllText(ownSettings,custom.Replace("1.30","0.80").Replace("EnableGodRays=1","EnableGodRays=0")+
+                "AutoExposureMax=1.15\r\nEnableBloom=0\r\n");
+            Installer.ChangeRenderer(root,Installer.Aces12,false,delegate(int pct,string msg){Check(pct>=75,"Profile downloaded pack");},CancellationToken.None);
+            string aces=File.ReadAllText(ownSettings);
+            Check(Installer.CurrentRenderer(root)==Installer.Aces12 && File.ReadAllText(lightBackup)==custom &&
+                aces.Contains("HDRToneMap=5") && aces.Contains("Exposure=0.75 ; custom") &&
+                aces.Contains("AutoExposureMax=2.00") && aces.Contains("EnableBloom=0") &&
+                aces.Contains("EnableGodRays=0") && aces.Contains("GraphicsAPI=Keep"),"DX12 lighting settings");
+            try {
+                Installer.ChangeRenderer(root,Installer.Nightly12,false,delegate(int pct,string msg){if(pct==100) throw new IOException("profile fault");},CancellationToken.None);
+                throw new Exception("Missing profile fault");
+            } catch(IOException e) { if(e.Message!="profile fault") throw; }
+            Check(File.ReadAllText(ownSettings)==aces && File.ReadAllText(lightBackup)==custom,"Profile rollback");
+            File.WriteAllText(ownSettings,aces.Replace("1600","1920"));
+            Installer.ChangeRenderer(root,Installer.Nightly12,false,delegate{},CancellationToken.None);
+            Check(!File.Exists(lightBackup) && File.ReadAllText(ownSettings)==custom.Replace("1600","1920"),"Restore lighting and keep display edits");
+            File.WriteAllText(ownSettings,dx12Ini);
             try {
                 Installer.ChangeRenderer(root,Installer.Nightly11,false,delegate(int pct,string msg){if(pct==100) throw new IOException("API fault");},CancellationToken.None);
                 throw new Exception("Missing API fault");
@@ -361,10 +381,11 @@ class Checks {
             File.Delete(ownSettings);
             Installer.ChangeRenderer(root,Installer.Nightly12,false,delegate{},CancellationToken.None);
             Check(Installer.CurrentRenderer(root)==Installer.Nightly12 && File.ReadAllText(ownSettings)=="[Display]\r\nGraphicsAPI=D3D12\r\n","Create DX12 settings");
+            Installer.ChangeRenderer(root,Installer.Aces12,false,delegate{},CancellationToken.None);
             Installer.ChangeRenderer(root,0,false,delegate{},CancellationToken.None);
-            Check(!File.Exists(ownSettings) && !File.Exists(Path.Combine(root,"Archolos-RU-restore-GraphicsAPI.ini")),"Remove installer-created settings");
+            Check(!File.Exists(lightBackup) && !File.Exists(ownSettings) && !File.Exists(Path.Combine(root,"Archolos-RU-restore-GraphicsAPI.ini")),"Remove installer-created settings");
             File.WriteAllText(ownSettings,"test settings");
-            Console.WriteLine("PASS automatic DX12, API switch rollback, offline DX11, existing and new settings");
+            Console.WriteLine("PASS DX12 ACES Fitted profile, automatic DX12, API switch rollback, offline DX11, existing and new settings");
             Check(!Installer.OwnRenderer(root) && !File.Exists(snow) && !File.Exists(proxy) && Quiet(ownSettings)=="test settings" &&
                 Sum(save)==original[save] && Sum(journal)==initial && File.GetLastWriteTimeUtc(voice)==stamp,"Standalone graphics removal");
             Installer.ChangeRenderer(root,1,true,delegate{},CancellationToken.None);
@@ -412,6 +433,26 @@ class Checks {
         Check(fault,"Fault test not triggered");assertClean();
         Check(!File.Exists(scripts) && Sum(oldVoice)==original[oldVoice],"Legacy restore failed");
         Console.WriteLine("PASS automatic rollback after partial installation, reactions deselected");
+        File.Move(Path.Combine(scratch,scriptName),scripts);
+        original.Add(scripts,Sum(scripts));
+        string info=Path.Combine(root,"goggame-1565201708.info");
+        const string product="{\"gameId\":\"1565201708\"}";
+        File.WriteAllText(info,product,Encoding.UTF8);
+        File.WriteAllText(manifest,patch.Replace("\"4\"","\"6\""));
+        try {Installer.Validate(root,false); throw new Exception("GOG bypassed incomplete Steam update");}
+        catch(InvalidDataException){}
+        File.Move(manifest,Path.Combine(scratch,"steam.acf"));
+        File.WriteAllText(info,"{\"gameId\":\"123\"}");
+        try {Installer.Validate(root,false); throw new Exception("Wrong GOG product accepted");}
+        catch(InvalidDataException){}
+        File.WriteAllText(info,product,Encoding.UTF8);
+        original.Add(info,Sum(info));
+        Installer.Install(root,zip,false,delegate{});
+        Check(Installer.Installed(root) && Sum(Path.Combine(data,"Archolos_RU_Text.mod"))==Installer.Assets["Archolos_RU_Text.mod"],"GOG text missing");
+        Installer.Install(root,zip,false,delegate{});
+        Installer.Restore(root,delegate{});
+        assertClean();
+        Console.WriteLine("PASS GOG product, Steam update guard, install, update and rollback");
         Console.WriteLine("All checks passed.");
     }
 }
