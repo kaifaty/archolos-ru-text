@@ -6,6 +6,8 @@ using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -14,6 +16,9 @@ using Microsoft.Win32;
 namespace ArcholosRu {
     internal static partial class Installer {
         internal const string Bundle = "Archolos-RU-Full-27583160-Train.zip";
+        const string GogId = "1565201708";
+        const string GogInfo = "goggame-"+GogId+".info";
+        const string CommonScripts = "16e5435bd9da4e4ec41143039d864373c71c32088c9dbea33427e8c0d4491f5d";
         const string Manifest = "appmanifest_1467450.acf";
         const string RestoreName = "Archolos-RU-restore-27583160-A";
         const string LegacyRestore = "Archolos-RU-restore-27571737-C";
@@ -74,6 +79,11 @@ namespace ArcholosRu {
                 var game = Locate(Registry.GetValue(key,key.StartsWith("HKEY_CURRENT") ? "SteamPath" : "InstallPath",null) as string);
                 if (game != null) return game;
             }
+            foreach(var key in new[]{@"HKEY_LOCAL_MACHINE\SOFTWARE\WOW6432Node\GOG.com\Games\", @"HKEY_LOCAL_MACHINE\SOFTWARE\GOG.com\Games\"}) {
+                var game=Registry.GetValue(key+GogId,"path",null) as string;
+                if(!String.IsNullOrWhiteSpace(game) && Path.IsPathRooted(game) &&
+                    File.Exists(Path.Combine(game,GogInfo)) && File.Exists(Path.Combine(game,"System","Gothic2.exe"))) return game;
+            }
             return "";
         }
         internal static string FindBundle() {
@@ -114,6 +124,53 @@ namespace ArcholosRu {
                     "Путь занят папкой или ссылкой. Проверьте " + path);
             return path;
         }
+        const string VerifyFiles="Дождитесь окончания загрузки и проверьте целостность файлов «Архолоса».";
+        [DataContract]
+        sealed class GogGame {
+            [DataMember(Name="gameId")] public string Id { get; set; }
+        }
+        static void ValidateGog(string game,bool hasLanguage) {
+            var info=Path.Combine(game,GogInfo);
+            Require(File.Exists(info),"Выберите корневую папку «Архолоса» из Steam или GOG.");
+            const string invalid="Не удалось подтвердить установку «Архолоса» по файлу "+GogInfo+". "+VerifyFiles;
+            GogGame product;
+            try {
+                using(var stream=new MemoryStream(Encoding.UTF8.GetBytes(File.ReadAllText(info))))
+                    product=(GogGame)new DataContractJsonSerializer(typeof(GogGame)).ReadObject(stream);
+            } catch(SerializationException) { throw new InvalidDataException(invalid); }
+            Require(product!=null && product.Id==GogId,invalid);
+            Require(hasLanguage,"Для GOG нужна английская или польская версия «Архолоса» 2.0.1.");
+            Require(Hash(Path.Combine(game,"Data","KM_Scripts.mod"))==CommonScripts,
+                    "В GOG отсутствует или изменён KM_Scripts.mod. "+VerifyFiles);
+        }
+        static string ValidateSteam(string game,string acf,bool english,bool polish) {
+            string s = File.ReadAllText(acf);
+            string build=Value(s,"buildid"), target=Value(s,"TargetBuildID");
+            Require(Value(s,"appid")=="1467450" && string.Equals(Value(s,"installdir"),new DirectoryInfo(game).Name,StringComparison.OrdinalIgnoreCase),
+                    "Папка игры не соответствует записи «Архолоса» в Steam.");
+            Require(Value(s,"StateFlags")=="4" && Regex.IsMatch(build,@"^[1-9][0-9]*$") &&
+                    (target=="" || target=="0" || target==build),
+                    "Steam ещё не завершил установку или обновление «Архолоса». Дождитесь окончания загрузки и повторите попытку.");
+            bool russian=false;
+            foreach (Match m in Regex.Matches(s,"(?im)^[ \t]*\"language\"[ \t]+\"([^\"]*)\"")) {
+                string language=m.Groups[1].Value.ToLowerInvariant();
+                if (language=="russian") russian=true;
+                else Require((english && language=="english") || (polish && language=="polish"),
+                             "Язык в Steam не совпадает с файлами игры. " + VerifyFiles);
+            }
+            // A non-empty Russian depot (e.g. a translation beta) is not a leftover.
+            var ruDepot=Regex.Match(s,@"""1467459""\s*\{([^}]*)\}");
+            Require(!ruDepot.Success || Regex.IsMatch(ruDepot.Groups[1].Value,@"""manifest""\s*""6845797264646423072"""),
+                    "Установлен отдельный русский пакет Steam. Дождитесь обновления до общедоступной версии 2.0.");
+            if (!english && !polish) {
+                // Steam can keep the Russian language setting with an empty language depot after 1.2.11.
+                Require(russian && build=="27583160" &&
+                        Regex.IsMatch(s,@"""1467451""\s*\{\s*""manifest""\s*""9090212941722485628""") &&
+                        Hash(Path.Combine(game,"Data","KM_Scripts.mod"))==CommonScripts,
+                        "Не удалось подтвердить обновление «Архолоса» до версии 2.0. " + VerifyFiles);
+            }
+            return "Сборка Steam "+build;
+        }
         internal static void Validate(string game, bool restoring) {
             Require(!String.IsNullOrWhiteSpace(game) && Path.IsPathRooted(game),"Выберите папку установленной игры.");
             RealFolder(game);
@@ -122,47 +179,25 @@ namespace ArcholosRu {
             Require(File.Exists(Path.Combine(game,"System","Gothic2.exe")),"В выбранной папке нет System\\Gothic2.exe.");
             Require(!(Directory.Exists(Path.Combine(game,LegacyRestore)) && Directory.Exists(Path.Combine(game,RestoreName))),
                     "Найдены две резервные копии русификатора. Проверьте папку игры перед продолжением.");
-            if (restoring) return; // A Steam update must not block removal.
+            if (restoring) return; // A game update must not block removal.
             string acf = Path.GetFullPath(Path.Combine(game,"..","..",Manifest));
-            Require(File.Exists(acf),"Выберите корневую папку Архолоса из библиотеки Steam.");
-            string s = File.ReadAllText(acf);
-            string build=Value(s,"buildid"), target=Value(s,"TargetBuildID");
-            Require(Value(s,"appid")=="1467450" && string.Equals(Value(s,"installdir"),new DirectoryInfo(game).Name,StringComparison.OrdinalIgnoreCase),
-                    "Папка игры не соответствует записи «Архолоса» в Steam.");
-            Require(Value(s,"StateFlags")=="4" && Regex.IsMatch(build,@"^[1-9][0-9]*$") &&
-                    (target=="" || target=="0" || target==build),
-                    "Steam ещё не завершил установку или обновление «Архолоса». Дождитесь окончания загрузки и повторите попытку.");
             var data = Path.Combine(game,"Data");
-            const string verify="Дождитесь загрузки и проверьте целостность файлов «Архолоса» в Steam.";
             string pl=Path.Combine(data,"KM_ScriptsPL.mod"), en=Path.Combine(data,"KM_ScriptsEN.mod");
             bool english=File.Exists(en), polish=File.Exists(pl);
-            Require(!(english && polish),"В Data одновременно английские и польские скрипты. " + verify);
-            bool russian=false;
-            foreach (Match m in Regex.Matches(s,"(?im)^[ \t]*\"language\"[ \t]+\"([^\"]*)\"")) {
-                string language=m.Groups[1].Value.ToLowerInvariant();
-                if (language=="russian") russian=true;
-                else Require((english && language=="english") || (polish && language=="polish"),
-                             "Язык в Steam не совпадает с файлами игры. " + verify);
-            }
-            // A non-empty Russian depot (e.g. a translation beta) is not a leftover.
-            var ruDepot=Regex.Match(s,@"""1467459""\s*\{([^}]*)\}");
-            Require(!ruDepot.Success || Regex.IsMatch(ruDepot.Groups[1].Value,@"""manifest""\s*""6845797264646423072"""),
-                    "Установлен отдельный русский пакет Steam. Дождитесь обновления до общедоступной версии 2.0.");
+            Require(!(english && polish),"В Data одновременно английские и польские скрипты. " + VerifyFiles);
+            // Never bypass an incomplete Steam update with a leftover GOG marker.
+            string source="GOG";
+            if(File.Exists(acf)) source=ValidateSteam(game,acf,english,polish);
+            else ValidateGog(game,english || polish);
             if (english || polish) {
                 string scripts=english ? en : pl;
                 Require(Hash(scripts)==(english ? EnglishScripts : PolishScripts),
-                        "Сборка Steam " + build + ". Изменились скрипты " + Path.GetFileName(scripts) + ". Перед запуском игры откатите установленный перевод. " +
-                        "Проверьте файлы в Steam и найдите совместимый выпуск на GitHub.");
-            } else {
-                // Steam can keep the Russian language setting with an empty language depot after 1.2.11.
-                Require(russian && build=="27583160" &&
-                        Regex.IsMatch(s,@"""1467451""\s*\{\s*""manifest""\s*""9090212941722485628""") &&
-                        Hash(Path.Combine(data,"KM_Scripts.mod"))=="16e5435bd9da4e4ec41143039d864373c71c32088c9dbea33427e8c0d4491f5d",
-                        "Не удалось подтвердить обновление «Архолоса» до версии 2.0. " + verify);
+                        source + ". Изменились скрипты " + Path.GetFileName(scripts) + ". Перед запуском игры откатите установленный перевод. " +
+                        "Проверьте файлы игры и найдите совместимый выпуск на GitHub.");
             }
             for (int i=1;i<=6;i++) {
                 string speech=Path.Combine(data,"KM_Speech"+i+"PL.mod");
-                Require(File.Exists(speech) && new FileInfo(speech).Length>0, "Нет файла польской озвучки " + Path.GetFileName(speech) + ". " + verify);
+                Require(File.Exists(speech) && new FileInfo(speech).Length>0, "Нет файла польской озвучки " + Path.GetFileName(speech) + ". " + VerifyFiles);
             }
             foreach (string name in Settings) Require(File.Exists(Target(game,name)),"Отсутствует System\\" + name + ". Запустите игру один раз и закройте её.");
             string vfs = File.ReadAllText(Path.Combine(game,"vdfs.cfg"));
@@ -406,7 +441,7 @@ namespace ArcholosRu {
             }
             Require(online || plan.Count==0 || File.Exists(zip),"Выберите полный ZIP русификатора с шрифтом Train Studio.");
             var staging=Path.Combine(root,"ARU-"+Guid.NewGuid().ToString("N").Substring(0,12));
-            Require(Path.Combine(backup,Reactions+".undo").Length<260,"Слишком длинный путь к игре для Windows. Выберите более короткий путь к библиотеке Steam.");
+            Require(Path.Combine(backup,Reactions+".undo").Length<260,"Слишком длинный путь к игре для Windows. Выберите более короткий путь к игре.");
             Require(!Directory.Exists(staging),"Папка временной установки уже занята. Повторите попытку.");
             if (online && plan.Count>0) Download(root,plan.Select(a=>a[0]).ToArray(),progress,cancel);
             Directory.CreateDirectory(staging);
@@ -458,7 +493,7 @@ namespace ArcholosRu {
             if (legacy.Count>0) return "Русификатор установлен. Файлы прежней русской версии сохранены в папке " +
                 Path.GetFileName(backup) + ". Вернуть их можно кнопкой «Откатить установку».";
             return update ? "Обновление завершено. Исходная резервная копия сохранена." :
-                "Готово. Запускайте «Архолос» через Steam. Для отката сохраните программу.";
+                "Готово. Запускайте «Архолос» как обычно. Для отката сохраните программу.";
         }
         internal static string Restore(string root, Action<int,string> progress,bool renderer=true) {
             CheckClosed(root);
@@ -526,7 +561,7 @@ namespace ArcholosRu {
             }
             Clean(backup);
             return plan.Any(a=>LegacyFiles.Contains(a[0])) ?
-                "Установка отменена. Архивы прежней русской версии возвращены в Data. Версия игры в Steam не изменилась." :
+                "Установка отменена. Архивы прежней русской версии возвращены в Data. Версия игры не изменилась." :
                 "Изменения установщика отменены. Можно запускать игру.";
         }
     }

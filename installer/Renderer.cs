@@ -32,13 +32,20 @@ namespace ArcholosRu {
             "doitsujin/dxvk/releases/download/v2.7.1/dxvk-2.7.1.tar.gz",
             10310666,"d85ce7c79f57ecd765aaa1b9e7007cb875e6fde9f6d331df799bce73d513ce87");
         static readonly GraphicsPack[] Renderers={null,Sk9,Kirides,Nightly};
-        internal const int Nightly11=3, Nightly12=4;
+        internal const int Nightly11=3, Nightly12=4, Aces12=5;
         internal static readonly string[] RendererNames={
             "Без GD3D11","DX11 · "+Sk9.Name,"DX11 · "+Kirides.Name,
-            "DX11 · "+Nightly.Name,"DX12 · Kirides (экспериментальный)"
+            "DX11 · "+Nightly.Name,"DX12 · Kirides (экспериментальный)",
+            "DX12 · Kirides · ACES Fitted"
         };
         const string ApiIni="System/GD3D11/UserSettings.ini";
         const string ApiBackup="Archolos-RU-restore-GraphicsAPI.ini";
+        const string LightBackup="Archolos-RU-restore-DX12-Light.ini";
+        static readonly string[][] LightSettings={
+            // Kirides b1cf53c58: ACES Fitted, with the original auto-exposure ceiling.
+            new[]{"HDRToneMap","5"}, new[]{"Exposure","0.75"}, new[]{"AutoExposureMax","2.00"},
+            new[]{"EnableBloom","0"}, new[]{"EnableGodRays","0"}
+        };
         [DllImport("kernel32.dll",CharSet=CharSet.Unicode)]
         static extern uint GetPrivateProfileString(string section,string key,string fallback,StringBuilder value,uint size,string file);
         static string GraphicsApi(string path) {
@@ -48,7 +55,12 @@ namespace ArcholosRu {
         }
         internal static int CurrentRenderer(string root) {
             int pack=Array.FindLastIndex(Renderers,p=>p==null || File.Exists(p.Receipt(root)));
-            return pack==Nightly11 && GraphicsApi(Path.Combine(root,ApiIni))=="D3D12" ? Nightly12 : pack;
+            if(pack!=Nightly11 || GraphicsApi(Path.Combine(root,ApiIni))!="D3D12") return pack;
+            // The previous Simple preset used the same backup. Allow switching directly to ACES.
+            if(!File.Exists(Path.Combine(root,LightBackup))) return Nightly12;
+            var toneMap=new StringBuilder(16);
+            GetPrivateProfileString("General","HDRToneMap","",toneMap,16,Path.Combine(root,ApiIni));
+            return toneMap.ToString()=="5" ? Aces12 : Nightly12;
         }
         internal static bool OwnDxvk(string root) { return File.Exists(Dxvk.Receipt(root)); }
         internal static bool OwnRenderer(string root) { return CurrentRenderer(root)>0 || OwnDxvk(root); }
@@ -102,28 +114,46 @@ namespace ArcholosRu {
         }
 
         // Keep the original bytes, including any non-ASCII comments and unrelated settings.
-        static string SetApi(string text,string api) {
-            var key=Field(text,"Display","GraphicsAPI");
+        static string SetSetting(string text,string section,string name,string value) {
+            var key=Field(text,section,name);
             if(key!=null) {
-                if(api!=null) return text.Remove(key.Index,key.Length).Insert(key.Index,api);
+                if(value!=null) return text.Remove(key.Index,key.Length).Insert(key.Index,value);
                 int start=text.LastIndexOf('\n',key.Index-1)+1, end=text.IndexOf('\n',key.Index);
                 return text.Remove(start,(end<0 ? text.Length : end+1)-start);
             }
-            if(api==null) return text;
+            if(value==null) return text;
             string nl=text.Contains("\n") && !text.Contains("\r\n") ? "\n" : "\r\n";
-            var display=Regex.Match(text,@"(?im)^[ \t]*\[Display\][^\r\n]*(?:\r?\n|$)");
-            string line="GraphicsAPI="+api+nl;
-            if(!display.Success) return "[Display]"+nl+line+text;
-            return text.Insert(display.Index+display.Length,(display.Value.EndsWith("\n") ? "" : nl)+line);
+            var header=Regex.Match(text,@"(?im)^[ \t]*\["+section+@"\][^\r\n]*(?:\r?\n|$)");
+            string line=name+"="+value+nl;
+            if(!header.Success) return "["+section+"]"+nl+line+text;
+            return text.Insert(header.Index+header.Length,(header.Value.EndsWith("\n") ? "" : nl)+line);
+        }
+        static string SetApi(string text,string api) {
+            return SetSetting(text,"Display","GraphicsAPI",api);
+        }
+        static string Lighting(string text,string original=null) {
+            foreach(var setting in LightSettings) {
+                var old=original==null ? null : Field(original,"General",setting[0]);
+                text=SetSetting(text,"General",setting[0],original==null ? setting[1] : old==null ? null : old.Value);
+            }
+            return text;
         }
         static void StageApi(string root,string stage,bool hadNightly,int choice,
                              Dictionary<string,string> before,Dictionary<string,string> after) {
-            bool installing=choice==Nightly11 || choice==Nightly12;
+            bool installing=choice>=Nightly11;
             if(!hadNightly && !installing) return;
             string file=GraphicsPath(root,ApiIni,false), backup=GraphicsPath(root,ApiBackup,false);
             bool exists=File.Exists(file);
             string raw=exists ? ReadIni(file) : "";
-            string next;
+            string light=GraphicsPath(root,LightBackup,false);
+            string next=raw;
+            if(File.Exists(light)) {
+                Require(hadNightly,"Сохраните прежнюю копию настроек вне игры: "+light);
+                before.Add(LightBackup,Hash(light));
+                string saved=ReadIni(light);
+                // Keep unrelated edits made in F11 while this profile was active.
+                if(exists) next=raw==Lighting(saved) ? saved : Lighting(raw,saved);
+            }
             if(installing) {
                 if(!hadNightly || !File.Exists(backup)) {
                     Require(!File.Exists(backup),"Сохраните прежнюю копию настроек вне игры: "+backup);
@@ -131,22 +161,28 @@ namespace ArcholosRu {
                     File.WriteAllBytes(original,ByteText.GetBytes(raw));
                     after.Add(ApiBackup,original);
                 }
-                next=SetApi(raw,choice==Nightly12 ? "D3D12" : "D3D11");
-            } else {
-                if(!File.Exists(backup)) return;
+                next=SetApi(next,choice==Nightly11 ? "D3D11" : "D3D12");
+                if(choice==Aces12) {
+                    string saved=Path.Combine(stage,"light.ini");
+                    File.WriteAllBytes(saved,ByteText.GetBytes(next));
+                    after.Add(LightBackup,saved);
+                    next=Lighting(next);
+                }
+            } else if(File.Exists(backup)) {
                 before.Add(ApiBackup,Hash(backup));
                 string original=ReadIni(backup);
-                var key=Field(raw,"Display","GraphicsAPI");
-                if(key==null || (key.Value!="D3D11" && key.Value!="D3D12")) return;
-                var previous=Field(original,"Display","GraphicsAPI");
-                next=raw==SetApi(original,key.Value) ? original : SetApi(raw,previous==null ? null : previous.Value);
+                var key=Field(next,"Display","GraphicsAPI");
+                if(key!=null && (key.Value=="D3D11" || key.Value=="D3D12")) {
+                    var previous=Field(original,"Display","GraphicsAPI");
+                    next=next==SetApi(original,key.Value) ? original : SetApi(next,previous==null ? null : previous.Value);
+                }
             }
             if(next==raw) return;
             if(exists) before.Add(ApiIni,Hash(new MemoryStream(ByteText.GetBytes(raw))));
             if(next.Length==0) return;
             string prepared=Path.Combine(stage,"settings.ini");
             File.WriteAllBytes(prepared,ByteText.GetBytes(next));
-            if(installing) Require(GraphicsApi(prepared)==(choice==Nightly12 ? "D3D12" : "D3D11"),
+            if(installing) Require(GraphicsApi(prepared)==(choice==Nightly11 ? "D3D11" : "D3D12"),
                 "Не удалось задать GraphicsAPI. Проверьте "+file);
             after.Add(ApiIni,prepared);
         }
@@ -220,7 +256,7 @@ namespace ArcholosRu {
             Require(!saved || active.Count==1,"Найдена прежняя резервная копия графики. Проверьте "+ExternalZip);
             if(OwnDxvk(root)) active.Add(Dxvk);
             var target=new List<GraphicsPack>();
-            int packIndex=choice==Nightly12 ? Nightly11 : choice;
+            int packIndex=choice>=Nightly11 ? Nightly11 : choice;
             if(choice>0) target.Add(Renderers[packIndex]);
             if(dxvk) target.Add(Dxvk);
             var add=target.Except(active).ToList();

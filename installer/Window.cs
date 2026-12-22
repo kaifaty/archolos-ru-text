@@ -7,8 +7,8 @@ using System.Threading.Tasks;
 using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
-[assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0 в Steam.")]
-[assembly: AssemblyVersion("2.0.1.20")]
+[assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0 в Steam и GOG.")]
+[assembly: AssemblyVersion("2.0.1.21")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
@@ -103,7 +103,7 @@ namespace ArcholosRu {
             };
             head.Controls.Add(release);
             fields.SetBounds(32,103,589,254+extraHeight); Controls.Add(fields);
-            Row("Папка игры в Steam",game,0,delegate {
+            Row("Папка игры в Steam или GOG",game,0,delegate {
                 using(var dlg=new FolderBrowserDialog {Description="Выберите папку Архолоса с Data и System", ShowNewFolderButton=false}) {
                     if(dlg.ShowDialog(this)==DialogResult.OK) { game.Text=dlg.SelectedPath; SelectGame(); }
                 }
@@ -153,7 +153,7 @@ namespace ArcholosRu {
                 plugins[i].SetBounds((i%2)*295,266+shift+(i/2)*26,290,25);
                 fields.Controls.Add(plugins[i]);
             }
-            Note(fields,"Менять язык в Steam не нужно. Старые русские архивы 1.2.11 сохранятся для отката. Нужно до 2,56 ГБ, для графики ещё до 300 МБ.",0,203+extraHeight,582,51,Font,Ink);
+            Note(fields,"Steam или GOG (английская и польская версии). Старые архивы сохранятся для отката. Нужно до 2,56 ГБ, для графики ещё до 300 МБ.",0,203+extraHeight,582,51,Font,Ink);
             bar.SetBounds(32,362+extraHeight,586,8); Controls.Add(bar);
             status.SetBounds(30,380+extraHeight,589,57); status.UseMnemonic=false; Controls.Add(status);
             action.SetBounds(32,448+extraHeight,586,47); action.Font=new Font(Font,FontStyle.Bold);
@@ -273,16 +273,17 @@ namespace ArcholosRu {
         void GraphicsState() {
             bool enabled=game.TextLength>0 && renderer.SelectedIndex>=0;
             bool foreign=game.TextLength>0 && Installer.HasProxy(game.Text) && !Installer.OwnRenderer(game.Text);
-            bool nightly=renderer.SelectedIndex==Installer.Nightly11 || renderer.SelectedIndex==Installer.Nightly12;
+            bool nightly=renderer.SelectedIndex>=Installer.Nightly11;
             bool canUseDxvk=enabled && renderer.SelectedIndex>0 && !nightly;
             dxvk.Visible=dxvk.Enabled=canUseDxvk;
             if(!canUseDxvk) dxvk.Checked=false;
             graphicsHint.Visible=!canUseDxvk;
             graphicsHint.Text=foreign ? "Обнаружен ddraw.dll. Можно выбрать DX11 или DX12 с резервной копией." :
                 renderer.SelectedIndex==0 && Installer.HasExternalBackup(game.Text) ? "При отключении GD3D11 вернутся файлы прежнего рендерера." :
+                renderer.SelectedIndex==Installer.Aces12 ? "Экспозиция 0,75. При смене профиля вернём прежние настройки света." :
                 renderer.SelectedIndex==Installer.Nightly12 ? "DX12 включится автоматически. Если он недоступен, игра попробует DX11." :
                 nightly ? "Тестовая сборка Kirides с DirectX 11. DXVK для неё недоступен." :
-                "Выберите DX11 или DX12. Настройки Steam менять не нужно.";
+                "Выберите DX11 или DX12. Параметры запуска менять не нужно.";
             graphics.Text=renderer.SelectedIndex!=0 || foreign ? "Применить графику" :
                 Installer.HasExternalBackup(game.Text) ? "Вернуть прежний" : "Убрать GD3D11";
             graphics.Enabled=enabled && (renderer.SelectedIndex!=Installer.CurrentRenderer(game.Text)
@@ -321,7 +322,7 @@ namespace ArcholosRu {
         }
         void UpdateStatus() {
             status.Text=game.TextLength>0 && Installer.Installed(game.Text) ? "Закройте игру. Загрузятся только изменившиеся или недостающие файлы. Выбранный лимит FPS применится при обновлении." :
-                game.TextLength==0 ? "Укажите папку Архолоса в библиотеке Steam." :
+                game.TextLength==0 ? "Укажите папку «Архолоса» из Steam или GOG." :
                 bundle.Text==Online ? "Закройте игру. Текст, шрифты и озвучка загрузятся с GitHub. Через «Обзор…» можно выбрать локальный ZIP." :
                 "Закройте игру. Файлы ZIP будут проверены перед установкой. Прежние версии сохранятся для отката.";
         }
