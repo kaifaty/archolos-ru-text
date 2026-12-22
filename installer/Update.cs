@@ -51,6 +51,45 @@ namespace ArcholosRu {
             }
         }
 
+        internal static void CreateDesktopShortcut(string local,string desktop) {
+            Require(Path.IsPathRooted(local) && Directory.Exists(desktop),"Windows не нашла папку профиля или рабочий стол.");
+            string folder=Path.Combine(local,"Archolos-RU");
+            string target=Path.Combine(folder,SetupName);
+            string path=Path.Combine(desktop,"Архолос — Русификатор.lnk");
+            var app=Assembly.GetExecutingAssembly();
+            Directory.CreateDirectory(folder);
+            RealFolder(folder);
+            bool exists=File.Exists(path);
+            dynamic shell=Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell",true));
+            dynamic link=shell.CreateShortcut(path);
+            if(exists) Require(String.Equals((string)link.TargetPath,target,StringComparison.OrdinalIgnoreCase) &&
+                               String.IsNullOrEmpty((string)link.Arguments),"Сохранён другой ярлык с таким именем: "+path);
+
+            bool present=File.Exists(target),copy=!present;
+            if(present) {
+                Require((File.GetAttributes(target)&FileAttributes.ReparsePoint)==0,"Путь установщика занят ссылкой.");
+                var installed=AssemblyName.GetAssemblyName(target);
+                Require(installed.Name==app.GetName().Name,"Путь установщика занят другой программой.");
+                copy=installed.Version<app.GetName().Version;
+            }
+            if(copy) {
+                string temp=Path.Combine(folder,Guid.NewGuid().ToString("N")+".tmp");
+                try {
+                    File.Copy(app.Location,temp);
+                    Require(Hash(temp)==Hash(app.Location),"Не удалось проверить копию установщика.");
+                    if(present) File.Replace(temp,target,null);
+                    else File.Move(temp,target);
+                } finally { if(File.Exists(temp)) File.Delete(temp); }
+            }
+            if(exists) return;
+            link.TargetPath=target;
+            link.WorkingDirectory=folder;
+            link.IconLocation=target+",0";
+            link.Description="Установка и обновление русификатора Архолоса";
+            link.Save();
+            Require(File.Exists(path),"Windows не сохранила ярлык.");
+        }
+
         static string BackupExe(string exe,string id) { return exe+"."+id+".bak"; }
         static string ReadyEvent(string id) { return @"Local\ArcholosRU-Ready-"+id; }
 
