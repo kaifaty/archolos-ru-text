@@ -6,8 +6,8 @@ using System.Threading.Tasks;
 using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
-[assembly: AssemblyDescription("Русский текст, шрифт A и озвучка для польской версии Steam.")]
-[assembly: AssemblyVersion("2.0.1.5")]
+[assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для польской версии Steam.")]
+[assembly: AssemblyVersion("2.0.1.6")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
@@ -136,7 +136,7 @@ namespace ArcholosRu {
             action.Enabled=game.TextLength>0 && bundle.TextLength>0;
             status.Text=installed ? "Закройте игру. Загрузятся только изменившиеся или недостающие файлы. Настройки и резервная копия сохранятся." :
                 game.TextLength==0 ? "Укажите папку Архолоса в библиотеке Steam." :
-                bundle.Text==Online ? "Закройте игру. Файлы загрузятся с GitHub и сайта автора Gothic HR. Через «Обзор…» можно выбрать локальный ZIP." :
+                bundle.Text==Online ? "Закройте игру. Файлы со шрифтом Train Studio загрузятся с GitHub. Через «Обзор…» можно выбрать локальный ZIP." :
                 "Закройте игру. Файлы ZIP будут проверены перед установкой. Прежние версии сохранятся для отката.";
         }
         void Report(int percent,string message) {

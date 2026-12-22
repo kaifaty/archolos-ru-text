@@ -10,11 +10,10 @@ namespace ArcholosRu {
     internal static partial class Installer {
         const string Releases="https://github.com/kaifaty/archolos-ru-text/releases/";
         internal const string Latest=Releases+"latest";
-        internal const string Tag="v2.0.1.27583160.3";
+        internal const string Tag="v2.0.1.27583160.4";
         const string CurrentRelease=Releases+"download/"+Tag+"/";
         const string SpeechRelease="https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.27571737/";
         const string Cache="ARU-27583160-A-download";
-        const string Layout="Font-A.zip", Classic="GothicHR.zip";
 
         internal static bool NewerRelease(string location) {
             const string prefix=Releases+"tag/v";
@@ -52,7 +51,6 @@ namespace ArcholosRu {
             req.UserAgent="Archolos-RU-Setup/"+Tag;
             req.Timeout=30000;
             req.ReadWriteTimeout=45000;
-            if(url==ClassicUrl) req.Referer="https://worldofplayers.ru/resources/158/download";
             if(start>0) req.AddRange(start);
             using(cancel.Register(req.Abort))
             using(var response=(HttpWebResponse)req.GetResponse()) {
@@ -79,14 +77,14 @@ namespace ArcholosRu {
                 }
             }
         }
-        internal static string Fetch(string dir,string name,string url,long total,string expected,Action<long> tick,CancellationToken cancel) {
+        static void Fetch(string dir,string name,string url,long total,string expected,Action<long> tick,CancellationToken cancel) {
             string file=Cached(dir,name);
             for(int attempt=0;;attempt++) {
                 cancel.ThrowIfCancellationRequested();
                 try {
                     if(!File.Exists(file) || new FileInfo(file).Length!=total)
                         Transfer(url,file,total,tick,cancel);
-                    if(Hash(file)==expected) return file;
+                    if(Hash(file)==expected) return;
                     File.Delete(file);
                     throw new IOException("Не совпала контрольная сумма SHA-256.");
                 } catch(Exception e) {
@@ -113,25 +111,11 @@ namespace ArcholosRu {
                     "Для полной установки освободите до 2,56 ГБ на диске игры.");
             foreach(string name in pending) {
                 cancel.ThrowIfCancellationRequested();
-                int pct=(int)(done*75/all);
-                if(name==FontName) {
-                    progress(pct,"Шрифт A  ·  Gothic HR 4.0");
-                    string output=Cached(dir,FontName);
-                    if(Hash(output)!=Assets[name]) {
-                        var layout=Fetch(dir,Layout,CurrentRelease+Layout,28940,"93f7ba26ee72eb3ffb171481dff61ea4e0d15256a1ce94397c21b1ce508dc285",delegate{},cancel);
-                        var classic=Fetch(dir,Classic,ClassicUrl,876394,"c28d09b96cc0a707960fe553e0bcfe692dc1be2a11f8d604b7a973a3084cafb9",delegate{},cancel);
-                        if(File.Exists(output)) File.Delete(output);
-                        BuildFont(layout,classic,output);
-                        Require(Hash(output)==Assets[name],"Собранный шрифт отличается от варианта A.");
-                        File.Delete(layout);File.Delete(classic);
-                    }
-                } else {
-                    Action<long> tick=n=>progress((int)((done+n)*75/all),
-                        "GitHub  ·  "+((done+n)/1000000)+" из "+(all/1000000)+" МБ\n"+name);
-                    tick(0);
-                    string release=name=="Archolos_RU_Text.mod" ? CurrentRelease : SpeechRelease;
-                    Fetch(dir,name,release+name,Lengths[name],Assets[name],tick,cancel);
-                }
+                Action<long> tick=n=>progress((int)((done+n)*75/all),
+                    "GitHub  ·  "+((done+n)/1000000)+" из "+(all/1000000)+" МБ\n"+name);
+                tick(0);
+                string release=(name==FontName || name=="Archolos_RU_Text.mod") ? CurrentRelease : SpeechRelease;
+                Fetch(dir,name,release+name,Lengths[name],Assets[name],tick,cancel);
                 done+=Lengths[name];
             }
             cancel.ThrowIfCancellationRequested();
