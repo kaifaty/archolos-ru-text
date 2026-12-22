@@ -6,8 +6,8 @@ using System.Threading.Tasks;
 using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
-[assembly: AssemblyDescription("Русский текст, шрифт A и озвучка. Steam 27583160.")]
-[assembly: AssemblyVersion("2.0.1.4")]
+[assembly: AssemblyDescription("Русский текст, шрифт A и озвучка для польской версии Steam.")]
+[assembly: AssemblyVersion("2.0.1.5")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
@@ -15,7 +15,8 @@ namespace ArcholosRu {
         readonly CheckBox reactions = new CheckBox();
         readonly ProgressBar bar = new ProgressBar();
         readonly Label status = new Label();
-        readonly Button action = new Button();
+        readonly Button action = new Button(), restore = new Button();
+        readonly LinkLabel release = new LinkLabel();
         readonly Panel fields = new Panel();
         bool busy;
         CancellationTokenSource download;
@@ -49,7 +50,7 @@ namespace ArcholosRu {
             fields.Controls.Add(pick);
         }
         Window() {
-            Text="Архолос  •  Русификатор";
+            Text="Архолос  •  Русификатор " + Assembly.GetExecutingAssembly().GetName().Version;
             StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Segoe UI",10F);
             AutoScaleDimensions=new SizeF(96,96);
@@ -58,12 +59,20 @@ namespace ArcholosRu {
             FormBorderStyle=FormBorderStyle.FixedDialog; MaximizeBox=false;
             BackColor=Color.FromArgb(248,246,241); ForeColor=Ink;
             var head=new Panel {BackColor=Ink}; head.SetBounds(0,0,650,94); Controls.Add(head);
-            Note(head,"Архолос  /  Русский язык",28,13,585,43,new Font("Georgia",20,FontStyle.Bold),Color.FromArgb(247,220,166));
-            Note(head,"Steam   ·   сборка 27583160   ·   шрифт A   ·   до 2,56 ГБ на диске игры",30,58,600,26,Font,Color.WhiteSmoke);
+            Note(head,"Версия " + Assembly.GetExecutingAssembly().GetName().Version,488,26,145,26,Font,Color.WhiteSmoke);
+            Note(head,"Архолос  /  Русский язык",28,13,451,43,new Font("Georgia",20,FontStyle.Bold),Color.FromArgb(247,220,166));
+            release.SetBounds(30,58,598,26);
+            release.LinkColor=Color.WhiteSmoke; release.ActiveLinkColor=Color.Gold;
+            release.Text="Проверяю обновления установщика на GitHub…";
+            release.LinkClicked+=delegate {
+                try { System.Diagnostics.Process.Start(Installer.Latest); }
+                catch(Exception) { MessageBox.Show(this,"Откройте в браузере " + Installer.Latest); }
+            };
+            head.Controls.Add(release);
             fields.SetBounds(32,112,589,222); Controls.Add(fields);
             Row("Папка игры в Steam",game,0,delegate {
                 using(var dlg=new FolderBrowserDialog {Description="Выберите папку Архолоса с Data и System", ShowNewFolderButton=false}) {
-                    if(dlg.ShowDialog(this)==DialogResult.OK) { game.Text=dlg.SelectedPath; UpdateState(); }
+                    if(dlg.ShowDialog(this)==DialogResult.OK) { game.Text=dlg.SelectedPath; SelectGame(); }
                 }
             });
             Row("Источник перевода и озвучки",bundle,67,delegate(object sender,EventArgs e) {
@@ -78,27 +87,56 @@ namespace ArcholosRu {
             });
             reactions.Text="Установить также 274 синтетические реакции";
             reactions.Checked=true; reactions.SetBounds(0,134,582,27); fields.Controls.Add(reactions);
-            Note(fields,"Русские меню, диалоги, субтитры и речь. Если звук игры или речь выключены, установщик включит их. Сохранения останутся на месте.",0,171,582,51,Font,Ink);
+            Note(fields,"Оставьте в Steam польский язык (Polski). Русские меню, субтитры и речь включаются в игре. Для первой установки нужно до 2,56 ГБ.",0,171,582,51,Font,Ink);
             bar.SetBounds(32,342,586,8); Controls.Add(bar);
             status.SetBounds(30,365,589,57); status.UseMnemonic=false; Controls.Add(status);
             action.SetBounds(32,435,586,47); action.Font=new Font(Font,FontStyle.Bold);
             action.BackColor=Brass; action.ForeColor=Color.White; action.FlatStyle=FlatStyle.Flat;
             action.FlatAppearance.BorderSize=0; action.Click+=Run; Controls.Add(action);
+            restore.SetBounds(418,435,200,47); restore.Text="Откатить установку";
+            restore.UseVisualStyleBackColor=true; restore.Click+=Run; Controls.Add(restore);
             FormClosing+=delegate(object sender,FormClosingEventArgs e) { e.Cancel=busy; };
-            Shown+=delegate {
+            Shown+=async delegate {
                 try { game.Text=Installer.FindGame(); } catch(Exception) { game.Text=""; }
                 bundle.Text=Online;
-                UpdateState();
+                SelectGame();
+                try {
+                    bool newer=await Task.Run(()=>Installer.CheckRelease());
+                    if (IsDisposed) return;
+                    release.Text=newer ? "Вышел новый установщик. Откройте GitHub и скачайте новый EXE" :
+                        "Установщик актуален  ·  Открыть выпуск на GitHub";
+                    if (newer) release.LinkColor=Color.Gold;
+                } catch(Exception) {
+                    if (!IsDisposed) release.Text="Проверка обновлений недоступна  ·  Открыть GitHub";
+                }
             };
         }
+        async void SelectGame() {
+            UpdateState();
+            string root=game.Text;
+            if (root.Length==0) return;
+            try {
+                bool? selected=await Task.Run(()=> {
+                    Installer.Validate(root,false);
+                    return Installer.Installed(root) ? (bool?)Installer.UsesReactions(root) : null;
+                });
+                if (selected.HasValue && !IsDisposed && !busy && root==game.Text) reactions.Checked=selected.Value;
+            }
+            catch(Exception e) {
+                if (!IsDisposed && !busy && root==game.Text) status.Text=e.Message;
+            }
+        }
         void UpdateState() {
-            bool undo=game.TextLength>0 && Installer.Installed(game.Text);
-            reactions.Enabled=!undo;
-            action.Text=undo ? "Откатить установку" : "Установить русский язык";
-            action.Enabled=game.TextLength>0 && (undo || bundle.TextLength>0);
-            status.Text=undo ? "Найдена резервная копия. Можно вернуть файлы и настройки, изменённые установщиком." :
+            bool installed=game.TextLength>0 && Installer.Installed(game.Text);
+            reactions.Enabled=!installed;
+            if (installed) reactions.Checked=File.Exists(Path.Combine(game.Text,"Data",Installer.Reactions));
+            restore.Visible=restore.Enabled=installed;
+            action.Width=installed ? restore.Left-action.Left-12 : bar.Width;
+            action.Text=installed ? "Проверить и обновить" : "Установить русский язык";
+            action.Enabled=game.TextLength>0 && bundle.TextLength>0;
+            status.Text=installed ? "Закройте игру. Загрузятся только изменившиеся или недостающие файлы. Настройки и резервная копия сохранятся." :
                 game.TextLength==0 ? "Укажите папку Архолоса в библиотеке Steam." :
-                bundle.Text==Online ? "Закройте игру. Загрузка из GitHub и с сайта автора Gothic HR начнётся после нажатия кнопки. Через «Обзор…» можно выбрать локальный ZIP." :
+                bundle.Text==Online ? "Закройте игру. Файлы загрузятся с GitHub и сайта автора Gothic HR. Через «Обзор…» можно выбрать локальный ZIP." :
                 "Закройте игру. Файлы ZIP будут проверены перед установкой. Прежние версии сохранятся для отката.";
         }
         void Report(int percent,string message) {
@@ -114,10 +152,10 @@ namespace ArcholosRu {
                 return;
             }
             string root=game.Text, zip=bundle.Text==Online ? null : bundle.Text;
-            bool extra=reactions.Checked, undo=Installer.Installed(root);
+            bool extra=reactions.Checked, undo=sender==restore;
             if(undo && MessageBox.Show(this,"Вернуть прежние файлы и настройки?","Откат русификатора",
                     MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
-            busy=true; fields.Enabled=action.Enabled=false;
+            busy=true; fields.Enabled=action.Enabled=restore.Enabled=false;
             download=new CancellationTokenSource();
             if (!undo && zip==null) { action.Text="Отменить загрузку"; action.Enabled=true; }
             bar.Value=0;status.Text="Проверка сборки игры…";
@@ -126,7 +164,7 @@ namespace ArcholosRu {
                 UpdateState();status.Text=result;bar.Value=100;
                 MessageBox.Show(this,result,Text,MessageBoxButtons.OK,MessageBoxIcon.Information);
             } catch(OperationCanceledException) {
-                UpdateState();bar.Value=0;status.Text="Загрузка отменена. Для продолжения нажмите «Установить русский язык».";
+                UpdateState();bar.Value=0;status.Text="Загрузка отменена. Нажмите основную кнопку ещё раз, чтобы продолжить.";
             } catch(Exception ex) {
                 UpdateState();bar.Value=0;status.Text="Операция не завершена. Проверьте сообщение установщика.";
                 MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);

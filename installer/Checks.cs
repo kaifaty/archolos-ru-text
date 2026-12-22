@@ -19,9 +19,10 @@ class Checks {
         catch(Exception ex) { Console.WriteLine(ex.ToString()); Environment.ExitCode=1; }
     }
     static void Run(string[] args) {
-        string live=Installer.FindGame();
-        Console.WriteLine("Found game " + live);
-        Check(args.Length>=1 && String.Equals(live,Path.GetFullPath(args[0]),StringComparison.OrdinalIgnoreCase),"Wrong live path");
+        string live=args.Length>0 && !String.IsNullOrEmpty(args[0]) ? Path.GetFullPath(args[0]) : Installer.FindGame();
+        Console.WriteLine("Read-only source " + live);
+        string library=Path.GetFullPath(Path.Combine(live,"..","..",".."));
+        Check(String.Equals(Installer.Locate(library),live,StringComparison.OrdinalIgnoreCase),"Wrong library path");
         Installer.Validate(live,false);
         string zip=args.Length==2 && !string.IsNullOrEmpty(args[1]) ? args[1] : null;
         if(zip!=null) Check(File.Exists(zip),"Missing offline ZIP");
@@ -60,10 +61,24 @@ class Checks {
             Check(!Installer.Installed(root),"Restore folder left behind");
         };
         string correct=File.ReadAllText(manifest);
-        File.WriteAllText(manifest,correct.Replace("27583160","27571737"));
-        try { Installer.Install(root,zip,true,delegate {}); throw new Exception("Incompatible build accepted"); }
-        catch(InvalidDataException){}
+        string link="https://github.com/kaifaty/archolos-ru-text/releases/tag/";
+        Check(!Installer.NewerRelease(link+Installer.Tag) && !Installer.NewerRelease(link+"v2.0.1.27583160.2") &&
+              Installer.NewerRelease(link+"v2.0.1.27583160.10") && Installer.NewerRelease(link+"v2.0.2.27583161"),"Release versions");
+        string patch=correct.Replace("27583160","27583161") + "\"language\" \"polish\"\r\n";
+        File.WriteAllText(manifest,patch);
+        Installer.Validate(root,false);
+        foreach (var invalid in new[]{patch.Replace("1467450","1467451"),patch.Replace("\"4\"","\"6\""),
+                patch+"\"TargetBuildID\" \"27583162\"\r\n",patch+"\"language\" \"english\"\r\n"}) {
+            File.WriteAllText(manifest,invalid);
+            try { Installer.Validate(root,false); throw new Exception("Invalid Steam installation accepted"); }
+            catch(InvalidDataException){}
+        }
         File.WriteAllText(manifest,correct);
+        File.AppendAllText(scripts,"new Steam scripts");
+        try { Installer.Install(root,zip,true,delegate {}); throw new Exception("Changed scripts accepted"); }
+        catch(InvalidDataException ex){ Check(ex.Message.Contains("KM_ScriptsPL.mod"),"Wrong error"); }
+        File.Copy(Path.Combine(live,"Data","KM_ScriptsPL.mod"),scripts,true);
+        File.WriteAllText(manifest,patch);
         assertClean();
         string bad=Path.Combine(scratch,"invalid.zip");
         using(var z=ZipFile.Open(bad,ZipArchiveMode.Create)) {
@@ -73,7 +88,7 @@ class Checks {
         try { Installer.Install(root,bad,true,delegate {}); throw new Exception("Incomplete ZIP accepted"); }
         catch(InvalidDataException){}
         assertClean();
-        Console.WriteLine("PASS non-ASCII library, wrong build and bad ZIP rejected without changes");
+        Console.WriteLine("PASS release check, Cyrillic path, compatible patch, wrong language, incomplete Steam update, changed scripts and bad ZIP");
         if (zip==null) {
             using (var stop=new CancellationTokenSource()) {
                 try {
@@ -97,14 +112,36 @@ class Checks {
         foreach (var value in new[]{"subTitles=1","subTitlesPlayer=1","subTitlesNoise=1","soundEnabled=1","speechVolume=0.500"}) Check(Quiet(ini).Contains(value),"Missing "+value);
         Check(Sum(save)==original[save] && Sum(scripts)==original[scripts],"Other files changed");
         Console.WriteLine("PASS 8 payloads match SHA-256, settings enabled, saves and PL scripts unchanged");
-        try { Installer.Install(root,zip,true,delegate{}); throw new Exception("Overwrote restore point"); } catch(InvalidDataException){}
+        string journal=Path.Combine(Installer.Backup(root),"plan.txt");
+        string initial=Sum(journal), originalFont=Sum(Path.Combine(Installer.Backup(root),Path.GetFileName(font)+".old"));
+        string voice=Path.Combine(data,"Archolos_RU_Speech_1.vdf");
+        var stamp=File.GetLastWriteTimeUtc(voice);
         File.AppendAllText(ini,"\r\n;kept-after-game-launch\r\n",bytes);
+        string edited=Sum(ini);
+        Installer.Install(root,null,false,delegate(int i,string msg){Check(i==0,"Unnecessary download or write");});
+        Check(Sum(journal)==initial && File.Exists(Path.Combine(data,Installer.Reactions)),"Unnecessary reinstall");
+        File.Move(font,Path.Combine(scratch,"saved-font.vdf"));
+        string reactions=Path.Combine(data,Installer.Reactions);
+        File.Move(reactions,Path.Combine(scratch,"saved-reactions.vdf"));
+        bool interrupted=false;
+        try {
+            Installer.Install(root,zip,false,delegate(int i,string msg){
+                if(i>82){ interrupted=true; throw new IOException("test update failure"); }
+            });
+        } catch(IOException) { if(!interrupted) throw; }
+        Check(interrupted && !File.Exists(font) && !File.Exists(reactions) && Sum(journal)==initial,"Failed update not rolled back");
+        Installer.Install(root,zip,false,delegate{});
+        Check(Sum(font)==Installer.Assets[Path.GetFileName(font)] && Sum(reactions)==Installer.Assets[Installer.Reactions],"Missing files not repaired");
+        Check(File.GetLastWriteTimeUtc(voice)==stamp && Sum(ini)==edited && Sum(journal)==initial &&
+              Sum(Path.Combine(Installer.Backup(root),Path.GetFileName(font)+".old"))==originalFont,"Modified previous installation");
+        Console.WriteLine("PASS no-op, interrupted update, repair, original backup, settings and unchanged voice");
         string protectedPath=Path.Combine(data,"Archolos_RU_Text.mod");
         File.AppendAllText(protectedPath,"user edit");
+        try { Installer.Install(root,zip,true,delegate{}); throw new Exception("Modified file overwritten"); } catch(InvalidDataException){}
         try { Installer.Restore(root,delegate{}); throw new Exception("Modified file deleted"); } catch(InvalidDataException){}
         Check(File.Exists(protectedPath) && Installer.Installed(root),"Edit lost");
         File.Move(protectedPath,Path.Combine(scratch,"user-edited.mod"));
-        File.WriteAllText(manifest,correct.Replace("27583160","27571737"));
+        File.WriteAllText(manifest,patch.Replace("polish","english"));
         Installer.Restore(root,delegate{});
         Check(Quiet(ini)==g+"\r\n;kept-after-game-launch\r\n","Config merge");
         File.WriteAllText(ini,g,bytes); File.WriteAllText(manifest,correct); assertClean();

@@ -8,11 +8,37 @@ using System.Threading;
 
 namespace ArcholosRu {
     internal static partial class Installer {
-        const string CurrentRelease="https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.1.27583160.2/";
+        const string Releases="https://github.com/kaifaty/archolos-ru-text/releases/";
+        internal const string Latest=Releases+"latest";
+        internal const string Tag="v2.0.1.27583160.3";
+        const string CurrentRelease=Releases+"download/"+Tag+"/";
         const string SpeechRelease="https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.27571737/";
         const string Cache="ARU-27583160-A-download";
         const string Layout="Font-A.zip", Classic="GothicHR.zip";
 
+        internal static bool NewerRelease(string location) {
+            const string prefix=Releases+"tag/v";
+            Require(location!=null && location.StartsWith(prefix,StringComparison.Ordinal),"Неизвестный адрес выпуска GitHub.");
+            var parts=location.Substring(prefix.Length).Split('.');
+            var current=Tag.Substring(1).Split('.');
+            Require((parts.Length==4 || parts.Length==5) && parts.All(p=>p.Length>0 && p.Length<=9 && p.All(c=>c>='0' && c<='9')),
+                    "Неизвестный номер выпуска GitHub.");
+            for (int i=0;i<parts.Length;i++) {
+                int n=Int32.Parse(parts[i]), old=Int32.Parse(current[i]);
+                if(n!=old) return n>old;
+            }
+            return false;
+        }
+        internal static bool CheckRelease() {
+            ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+            var req=(HttpWebRequest)WebRequest.Create(Latest);
+            req.Method="HEAD";
+            req.UserAgent="Archolos-RU-Setup/"+Tag;
+            req.Timeout=6000;
+            req.AllowAutoRedirect=false;
+            using(var response=(HttpWebResponse)req.GetResponse())
+                return NewerRelease(response.Headers["Location"]);
+        }
         static string Cached(string dir,string name) {
             string file=Path.Combine(dir,name+".part");
             Require(!File.Exists(file) || (File.GetAttributes(file)&FileAttributes.ReparsePoint)==0,"Недопустимая ссылка в папке загрузки.");
@@ -23,7 +49,7 @@ namespace ArcholosRu {
             if(start>=total) start=0;
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
             var req=(HttpWebRequest)WebRequest.Create(url);
-            req.UserAgent="Archolos-RU-Setup/2.0.1.27583160.2";
+            req.UserAgent="Archolos-RU-Setup/"+Tag;
             req.Timeout=30000;
             req.ReadWriteTimeout=45000;
             if(url==ClassicUrl) req.Referer="https://worldofplayers.ru/resources/158/download";
@@ -76,8 +102,7 @@ namespace ArcholosRu {
             string dir=Path.Combine(root,Cache);
             Directory.CreateDirectory(dir);
             RealFolder(dir);
-            string[] pending=names.Where(n=>Assets.ContainsKey(n) && Hash(Target(root,n))!=Assets[n])
-                .OrderBy(n=>Lengths[n]).ToArray();
+            string[] pending=names.OrderBy(n=>Lengths[n]).ToArray();
             long all=pending.Sum(n=>Lengths[n]),done=0;
             long needed=all;
             foreach(string item in pending) {

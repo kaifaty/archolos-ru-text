@@ -16,6 +16,9 @@ namespace ArcholosRu {
         internal const string Bundle = "Archolos-RU-Full-27583160-A.zip";
         const string Manifest = "appmanifest_1467450.acf";
         const string RestoreName = "Archolos-RU-restore-27583160-A";
+        const string LegacyRestore = "Archolos-RU-restore-27571737-C";
+        const string LegacyFontHash = "e553df59b1e781c1497b4be27700b86bd5f218c506d511680ab2a566ca0db9ed";
+        const string LegacyTextHash = "269bda48d648280ec8509ca58afb073a2cd7ffd1be97e36cc3bf85bbffdcf450";
         const string FirstFontHash = "a098334d199aa6b986d85e5cf4d22a068d4d54563e353fe57526aeea3f8733dc";
         const string PreviousFontHash = "e18fd5bf81c6b87a692f0483cb63f4ae5bc3e60db97124501ff4c0714d04c487";
         const string Scripts = "e02d67203345cc6cffa2b53859b4d15e80e296b6ca8e7b5560dbab1ef2b72626";
@@ -83,11 +86,19 @@ namespace ArcholosRu {
             }
             return "";
         }
-        internal static string Backup(string root) { return Path.Combine(root, RestoreName); }
-        static void CheckClosed() {
+        internal static string Backup(string root) {
+            var legacy=Path.Combine(root,LegacyRestore);
+            return Directory.Exists(legacy) ? legacy : Path.Combine(root,RestoreName);
+        }
+        static void CheckClosed(string game) {
+            string system=Path.GetFullPath(Path.Combine(game,"System"));
             foreach (var p in Process.GetProcessesByName("Gothic2")) {
-                p.Dispose();
-                throw new InvalidOperationException("Сначала закройте игру Gothic II или Архолос.");
+                using (p) {
+                    try {
+                        if (!String.Equals(Path.GetDirectoryName(p.MainModule.FileName),system,StringComparison.OrdinalIgnoreCase)) continue;
+                    } catch (System.ComponentModel.Win32Exception) { } // Fail closed if the process path is unavailable.
+                    throw new InvalidOperationException("Сначала закройте игру Gothic II или Архолос.");
+                }
             }
         }
         static void RealFolder(string dir) {
@@ -107,22 +118,30 @@ namespace ArcholosRu {
             RealFolder(Path.Combine(game,"System"));
             RealFolder(Path.Combine(game,"Data"));
             Require(File.Exists(Path.Combine(game,"System","Gothic2.exe")),"В выбранной папке нет System\\Gothic2.exe.");
-            CheckClosed();
+            Require(!(Directory.Exists(Path.Combine(game,LegacyRestore)) && Directory.Exists(Path.Combine(game,RestoreName))),
+                    "Найдены две резервные копии русификатора. Проверьте папку игры перед продолжением.");
             if (restoring) return; // A Steam update must not block removal.
-            Require(!Directory.Exists(Path.Combine(game,"Archolos-RU-restore-27571737-C")),
-                    "Сначала откатите предыдущую версию установщиком для сборки 27571737.");
             string acf = Path.GetFullPath(Path.Combine(game,"..","..",Manifest));
             Require(File.Exists(acf),"Выберите корневую папку Архолоса из библиотеки Steam.");
             string s = File.ReadAllText(acf);
-            Require(Value(s,"appid")=="1467450" && Value(s,"buildid")=="27583160" &&
-                    Value(s,"StateFlags")=="4" && string.Equals(Value(s,"installdir"),new DirectoryInfo(game).Name,StringComparison.OrdinalIgnoreCase),
-                    "Нужна завершённая установка Архолоса из Steam, сборка 27583160.");
+            string build=Value(s,"buildid"), target=Value(s,"TargetBuildID");
+            Require(Value(s,"appid")=="1467450" && string.Equals(Value(s,"installdir"),new DirectoryInfo(game).Name,StringComparison.OrdinalIgnoreCase),
+                    "Папка игры не соответствует записи «Архолоса» в Steam.");
+            Require(Value(s,"StateFlags")=="4" && Regex.IsMatch(build,@"^[1-9][0-9]*$") &&
+                    (target=="" || target=="0" || target==build),
+                    "Steam ещё не завершил установку или обновление «Архолоса». Дождитесь окончания загрузки и повторите попытку.");
             var data = Path.Combine(game,"Data");
-            Require(Hash(Path.Combine(data,"KM_ScriptsPL.mod"))==Scripts,
-                    "Нужны польские файлы сборки 27583160. Выберите польский язык в Steam и дождитесь загрузки.");
+            string scripts=Path.Combine(data,"KM_ScriptsPL.mod");
+            const string polish="В Steam откройте «Архолос» → «Свойства» → «Общие» → «Язык». Выберите Polski (польский) и дождитесь загрузки.";
+            foreach (Match m in Regex.Matches(s,"(?im)^[ \\t]*\"language\"[ \\t]+\"([^\"]*)\""))
+                Require(string.Equals(m.Groups[1].Value,"polish",StringComparison.OrdinalIgnoreCase),polish);
+            Require(File.Exists(scripts),polish);
+            Require(Hash(scripts)==Scripts,
+                    "Сборка Steam " + build + ". Изменились скрипты KM_ScriptsPL.mod. Перед запуском игры откатите установленный перевод. " +
+                    "Проверьте файлы в Steam и найдите совместимый выпуск на GitHub.");
             for (int i=1;i<=6;i++) {
                 string speech=Path.Combine(data,"KM_Speech"+i+"PL.mod");
-                Require(File.Exists(speech) && new FileInfo(speech).Length>0, "В Steam не установлена полная польская озвучка. Отсутствует " + Path.GetFileName(speech));
+                Require(File.Exists(speech) && new FileInfo(speech).Length>0, "Нет файла польской озвучки " + Path.GetFileName(speech) + ". " + polish);
             }
             foreach (string name in Settings) Require(File.Exists(Target(game,name)),"Отсутствует System\\" + name + ". Запустите игру один раз и закройте её.");
             string vfs = File.ReadAllText(Path.Combine(game,"vdfs.cfg"));
@@ -226,101 +245,162 @@ namespace ArcholosRu {
             File.Delete(Path.Combine(dir,"plan.txt"));
             Directory.Delete(dir,false);
         }
-        internal static string Install(string root, string zip, bool reactions, Action<int,string> progress, CancellationToken cancel=default(CancellationToken)) {
-            Validate(root,false);
-            Require(!Installed(root),"Сначала выполните откат предыдущей установки.");
-            bool online=String.IsNullOrEmpty(zip);
-            Require(online || File.Exists(zip),"Выберите полный ZIP русификатора с вариантом A.");
-            var names=Assets.Keys.Where(n=>n!=Reactions || reactions).Concat(Settings).ToArray();
-            var staging=Path.Combine(root,"ARU-"+Guid.NewGuid().ToString("N").Substring(0,12));
-            var plan=new List<string[]>();
-            string backup=Backup(root);
-            Require(Path.Combine(backup,Reactions+".undo").Length<260,"Слишком длинный путь к игре для Windows. Выберите более короткий путь к библиотеке Steam.");
-            Require(!Directory.Exists(staging),"Папка временной установки уже занята. Повторите попытку.");
-            if (online) Download(root,names,progress,cancel);
-            Directory.CreateDirectory(staging);
-            try {
-                using (var archive=online ? null : ZipFile.OpenRead(zip)) {
-                    long free=new DriveInfo(Path.GetPathRoot(root)).AvailableFreeSpace;
-                    for (int i=0;i<names.Length;i++) {
-                        string name=names[i], dest=Target(root,name), scratch=Path.Combine(staging,name+".new");
-                        cancel.ThrowIfCancellationRequested();
-                        progress(online ? 75+i*7/names.Length : 5+i*76/names.Length, "Проверка  ·  " + name);
-                        string before=Hash(dest), after;
-                        if (Assets.TryGetValue(name,out after)) {
-                            if (before==after) continue;
-                            if (online) {
-                                string part=Cached(Path.Combine(root,Cache),name);
-                                Require(Hash(part)==after,"Изменился загруженный файл " + name);
-                                plan.Add(new[]{name,before,after});
-                                continue;
-                            }
-                            free-=Lengths[name];
-                            Require(free>1024*1024,"Недостаточно места на диске с игрой. Для полной установки нужно 2,56 ГБ.");
-                            Extract(archive,name,scratch);
-                        } else {
-                            string raw=ReadIni(dest), changed=Config(name,raw,null);
-                            if (changed==raw) continue;
-                            File.WriteAllBytes(scratch,ByteText.GetBytes(changed));
-                            after=Hash(scratch);
-                        }
-                        plan.Add(new[]{name,before,after});
-                    }
-                }
-                cancel.ThrowIfCancellationRequested();
-                if (online) {
-                    var cache=Path.Combine(root,Cache);
-                    foreach(var row in plan.Where(a=>Assets.ContainsKey(a[0])))
-                        File.Move(Cached(cache,row[0]),Path.Combine(staging,row[0]+".new"));
-                    if (!Directory.EnumerateFileSystemEntries(cache).Any()) Directory.Delete(cache);
-                }
-                if (plan.Count==0) return "Все выбранные файлы и настройки уже на месте.";
-                Validate(root,false);
-                cancel.ThrowIfCancellationRequested();
-                File.WriteAllLines(Path.Combine(staging,"plan.txt"),plan.Select(a=>String.Join("\t",a)),Encoding.UTF8);
-                Directory.Move(staging,backup);
-            } finally {
-                if (Directory.Exists(staging)) Clean(staging);
-            }
-            try {
-                for (int i=0;i<plan.Count;i++) {
-                    cancel.ThrowIfCancellationRequested();
-                    var item=plan[i]; string name=item[0], dest=Target(root,name), src=Path.Combine(backup,name+".new");
-                    progress(82+i*17/plan.Count,"Установка  ·  " + name);
-                    Require(Hash(dest)==item[1],"Во время установки изменился " + name);
-                    if(item[1]=="-") File.Move(src,dest);
-                    else File.Replace(src,dest,Path.Combine(backup,name+".old"));
-                }
-            } catch (Exception installError) {
-                try { Restore(root,delegate {}); }
-                catch(Exception undoError) {
-                    throw new IOException(installError.Message + "\nОткат не завершён. Сохраните папку " + backup + "\n" + undoError.Message);
-                }
-                throw new IOException("Изменения отменены. " + installError.Message);
-            }
-            return "Готово. Запускайте «Архолос» через Steam. Для отката сохраните программу.";
+        static bool Released(string name,string hash) {
+            return Assets[name]==hash ||
+                   (name==FontName && (hash==LegacyFontHash || hash==FirstFontHash || hash==PreviousFontHash)) ||
+                   (name=="Archolos_RU_Text.mod" && hash==LegacyTextHash);
         }
-        internal static string Restore(string root, Action<int,string> progress) {
-            Validate(root,true);
-            string backup=Backup(root);
+        static string[][] ReadPlan(string backup) {
             RealFolder(backup);
             var plan=File.ReadAllLines(Path.Combine(backup,"plan.txt"),Encoding.UTF8).Select(l=>l.Split('\t')).ToArray();
             Require(plan.Length>0 && plan.Length<=Known.Length && plan.All(a=>a.Length==3 && Known.Contains(a[0])) &&
                     plan.Select(a=>a[0]).Distinct().Count()==plan.Length, "Повреждён список восстановления.");
+            foreach(var row in plan)
+                Require(Settings.Contains(row[0]) ? row[1]!="-" : Released(row[0],row[2]),
+                        "Неизвестный файл в резервной копии.");
+            return plan;
+        }
+        internal static bool UsesReactions(string root) {
+            return File.Exists(Target(root,Reactions)) || ReadPlan(Backup(root)).Any(a=>a[0]==Reactions);
+        }
+        static void Apply(string root,string staging,string backup,List<string[]> plan,string[][] previous,Action<int,string> progress,CancellationToken cancel) {
+            // Keep the first installation's originals. Only this update's replacements go into staging.
+            bool update=previous!=null;
+            var journal=update ? previous.ToList() : plan;
+            if (update) {
+                foreach(var item in plan) {
+                    var row=journal.Find(a=>a[0]==item[0]);
+                    if (row==null) journal.Add(item);
+                    else row[2]=item[2];
+                }
+            }
+            File.WriteAllLines(Path.Combine(staging,"plan.txt"),journal.Select(a=>String.Join("\t",a)),Encoding.UTF8);
+            if (!update) Directory.Move(staging,backup);
+            string source=update ? staging : backup;
+            int done=0;
+            try {
+                for (;done<plan.Count;done++) {
+                    cancel.ThrowIfCancellationRequested();
+                    var item=plan[done]; string name=item[0], dest=Target(root,name), src=Path.Combine(source,name+".new");
+                    progress(82+done*17/plan.Count,"Установка  ·  " + name);
+                    Require(Hash(dest)==item[1],"Во время установки изменился " + name);
+                    if (item[1]=="-") File.Move(src,dest);
+                    else File.Replace(src,dest,Path.Combine(source,name+".old"));
+                }
+                if (update) File.Replace(Path.Combine(staging,"plan.txt"),Path.Combine(backup,"plan.txt"),null);
+            } catch (Exception installError) {
+                try {
+                    if (!update) Restore(root,delegate {});
+                    while (update && done>0) {
+                        var item=plan[--done];
+                        string dest=Target(root,item[0]);
+                        Require(Hash(dest)==item[2],"Во время обновления изменился " + item[0]);
+                        if (item[1]=="-") File.Delete(dest);
+                        else File.Replace(Path.Combine(staging,item[0]+".old"),dest,null);
+                    }
+                } catch(Exception undoError) {
+                    throw new IOException(installError.Message + "\nОткат не завершён. Сохраните папку " + source + "\n" + undoError.Message);
+                }
+                throw new IOException("Изменения отменены. " + installError.Message);
+            }
+        }
+        internal static string Install(string root, string zip, bool reactions, Action<int,string> progress, CancellationToken cancel=default(CancellationToken)) {
+            Validate(root,false);
+            CheckClosed(root);
+            bool online=String.IsNullOrEmpty(zip);
+            string backup=Backup(root);
+            bool update=Directory.Exists(backup);
+            var previous=update ? ReadPlan(backup) : null;
+            if (update) {
+                foreach(var a in previous) {
+                    Require(!File.Exists(Path.Combine(backup,a[0]+".new")) &&
+                            (a[1]=="-" || Hash(Path.Combine(backup,a[0]+".old"))==a[1]),
+                            "Установка не завершена или повреждена резервная копия. Сначала выполните откат.");
+                }
+                reactions=previous.Any(a=>a[0]==Reactions) || File.Exists(Target(root,Reactions));
+            }
+            var plan=new List<string[]>();
+            foreach (var asset in Assets) {
+                string name=asset.Key;
+                if (name==Reactions && !reactions) continue;
+                cancel.ThrowIfCancellationRequested();
+                progress(0,"Проверка  ·  " + name);
+                string before=Hash(Target(root,name));
+                if (before==asset.Value) continue;
+                if (update && before!="-")
+                    Require(previous.Any(a=>a[0]==name && a[2]==before),
+                            "После установки изменился " + name + ". Для обновления переместите этот файл из Data в отдельную папку.");
+                plan.Add(new[]{name,before,asset.Value});
+            }
+            if (update && plan.Count==0) return "Все файлы русификатора актуальны. Загрузка не нужна.";
+            Require(online || File.Exists(zip),"Выберите полный ZIP русификатора с вариантом A.");
+            var staging=Path.Combine(root,"ARU-"+Guid.NewGuid().ToString("N").Substring(0,12));
+            Require(Path.Combine(backup,Reactions+".undo").Length<260,"Слишком длинный путь к игре для Windows. Выберите более короткий путь к библиотеке Steam.");
+            Require(!Directory.Exists(staging),"Папка временной установки уже занята. Повторите попытку.");
+            if (online && plan.Count>0) Download(root,plan.Select(a=>a[0]).ToArray(),progress,cancel);
+            Directory.CreateDirectory(staging);
+            bool applied=false;
+            try {
+                using (var archive=online ? null : ZipFile.OpenRead(zip)) {
+                    long free=new DriveInfo(Path.GetPathRoot(root)).AvailableFreeSpace;
+                    for (int i=0;i<plan.Count;i++) {
+                        string name=plan[i][0], scratch=Path.Combine(staging,name+".new");
+                        cancel.ThrowIfCancellationRequested();
+                        progress(online ? 75+i*7/plan.Count : 5+i*76/plan.Count, "Подготовка  ·  " + name);
+                        if (online) {
+                            string part=Cached(Path.Combine(root,Cache),name);
+                            Require(Hash(part)==Assets[name],"Изменился загруженный файл " + name);
+                        } else {
+                            free-=Lengths[name];
+                            Require(free>1024*1024,"Недостаточно места на диске с игрой. Для полной установки нужно 2,56 ГБ.");
+                            Extract(archive,name,scratch);
+                        }
+                    }
+                }
+                if (online && plan.Count>0) {
+                    var cache=Path.Combine(root,Cache);
+                    foreach(var row in plan)
+                        File.Move(Cached(cache,row[0]),Path.Combine(staging,row[0]+".new"));
+                    if (!Directory.EnumerateFileSystemEntries(cache).Any()) Directory.Delete(cache);
+                }
+                if (!update) {
+                    foreach (string name in Settings) {
+                        string dest=Target(root,name), scratch=Path.Combine(staging,name+".new");
+                        string before=Hash(dest), raw=ReadIni(dest), changed=Config(name,raw,null);
+                        if (changed==raw) continue;
+                        File.WriteAllBytes(scratch,ByteText.GetBytes(changed));
+                        plan.Add(new[]{name,before,Hash(scratch)});
+                    }
+                }
+                if (plan.Count==0) return "Все выбранные файлы и настройки уже на месте.";
+                Validate(root,false);
+                CheckClosed(root);
+                cancel.ThrowIfCancellationRequested();
+                Apply(root,staging,backup,plan,previous,progress,cancel);
+                applied=true;
+            } finally {
+                // Leave the prior files for recovery if rolling back an update failed.
+                if (Directory.Exists(staging) && (applied || !Directory.EnumerateFiles(staging,"*.old").Any())) Clean(staging);
+            }
+            return update ? "Обновление завершено. Настройки игры и исходная резервная копия сохранены." :
+                "Готово. Запускайте «Архолос» через Steam. Для отката сохраните программу.";
+        }
+        internal static string Restore(string root, Action<int,string> progress) {
+            CheckClosed(root);
+            Validate(root,true);
+            string backup=Backup(root);
+            var plan=ReadPlan(backup);
             var work=new List<Action>();
             for(int i=0;i<plan.Length;i++) {
                 string name=plan[i][0], before=plan[i][1], after=plan[i][2];
                 string file=Target(root,name), old=Path.Combine(backup,name+".old");
                 bool ini=Settings.Contains(name);
-                bool previousFont=name==FontName && (after==FirstFontHash || after==PreviousFontHash);
-                Require(ini ? before!="-" : Assets[name]==after || previousFont,
-                        "Неизвестный файл в резервной копии.");
                 progress(i*70/plan.Length,"Проверка  ·  " + name);
                 if (File.Exists(Path.Combine(backup,name+".new"))) continue; // Swap did not start.
                 string current=Hash(file);
                 if (current==before) continue;
                 if (before!="-") Require(Hash(old)==before,"Проверьте резервную копию " + name);
-                Require(ini || current==after || current=="-",
+                Require(ini || current==after || current=="-" || current==Assets[name],
                         "После установки изменился " + name + ". Переместите этот файл из Data и повторите откат.");
                 work.Add(delegate {
                     Require(Hash(file)==current,"Во время отката изменился " + name);
@@ -340,7 +420,7 @@ namespace ArcholosRu {
                     else File.Replace(undo,file,null);
                 });
             }
-            CheckClosed();
+            CheckClosed(root);
             for(int i=0;i<work.Count;i++) {
                 progress(70+i*28/work.Count,"Восстановление файлов и настроек");
                 work[i]();
