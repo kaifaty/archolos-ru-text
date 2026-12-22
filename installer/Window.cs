@@ -8,7 +8,7 @@ using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
 [assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для польской версии Steam.")]
-[assembly: AssemblyVersion("2.0.1.8")]
+[assembly: AssemblyVersion("2.0.1.9")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
@@ -21,17 +21,22 @@ namespace ArcholosRu {
         readonly LinkLabel release = new LinkLabel();
         readonly Panel fields = new Panel();
         bool busy;
+        Installer.SetupAsset update;
         CancellationTokenSource download;
         const string Online="GitHub Releases  ·  скачать автоматически";
         static readonly Color Ink=Color.FromArgb(43,38,33), Brass=Color.FromArgb(110,69,20);
         [STAThread]
-        static void Main() {
+        static void Main(string[] args) {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            var window=new Window();
+            bool restarted=Installer.AcknowledgeUpdate(args);
             using(var gate=new Mutex(false,@"Local\ArcholosRU27583160A")) {
-                try { if (!gate.WaitOne(0)) { MessageBox.Show("Установщик уже открыт."); return; } }
+                try { if (!gate.WaitOne(restarted ? 20000 : 0)) { MessageBox.Show("Установщик уже открыт."); return; } }
                 catch(AbandonedMutexException) { }
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new Window());
+                if(restarted) Installer.CleanPrevious(args[1]);
+                try { Application.Run(window); }
+                finally { gate.ReleaseMutex(); }
             }
         }
         void Note(Control parent, string text, int x,int y,int w,int h,Font font,Color color) {
@@ -67,7 +72,9 @@ namespace ArcholosRu {
             release.SetBounds(30,58,598,26);
             release.LinkColor=Color.WhiteSmoke; release.ActiveLinkColor=Color.Gold;
             release.Text="Проверяю обновления установщика на GitHub…";
-            release.LinkClicked+=delegate {
+            release.LinkClicked+=async delegate {
+                if(busy) return;
+                if(update!=null) { await UpdateInstaller(); return; }
                 try { System.Diagnostics.Process.Start(Installer.Latest); }
                 catch(Exception) { MessageBox.Show(this,"Откройте в браузере " + Installer.Latest); }
             };
@@ -110,15 +117,51 @@ namespace ArcholosRu {
                 bundle.Text=Online;
                 SelectGame();
                 try {
-                    bool newer=await Task.Run(()=>Installer.CheckRelease());
+                    update=await Task.Run(()=>Installer.CheckRelease());
                     if (IsDisposed) return;
-                    release.Text=newer ? "Вышел новый установщик. Откройте GitHub и скачайте новый EXE" :
-                        "Установщик актуален  ·  Открыть выпуск на GitHub";
-                    if (newer) release.LinkColor=Color.Gold;
+                    if(update==null) {
+                        release.Text="Установщик актуален  ·  Открыть выпуск на GitHub";
+                        return;
+                    }
+                    release.Text="Доступна новая версия  ·  Обновить установщик и перезапустить";
+                    release.LinkColor=Color.Gold;
+                    if(!busy && Enabled && MessageBox.Show(this,
+                        "Доступен новый установщик. Скачать его с GitHub и перезапустить программу?\nФайлы игры останутся без изменений.",
+                        "Обновить установщик сейчас?",MessageBoxButtons.YesNo,MessageBoxIcon.Question)==DialogResult.Yes)
+                        await UpdateInstaller();
                 } catch(Exception) {
                     if (!IsDisposed) release.Text="Проверка обновлений недоступна  ·  Открыть GitHub";
                 }
             };
+        }
+        async Task UpdateInstaller() {
+            if(busy || update==null) return;
+            busy=true;
+            bool canRun=action.Enabled,canRestore=restore.Enabled;
+            string caption=action.Text;
+            fields.Enabled=restore.Enabled=release.Enabled=false;
+            download=new CancellationTokenSource();
+            action.Text="Отменить обновление";
+            action.Enabled=true;
+            status.Text="Скачиваю и проверяю новый установщик с GitHub…";
+            bar.Value=0;bar.Style=ProgressBarStyle.Marquee;
+            bool restart=false;
+            try {
+                await Task.Run(()=>Installer.UpdateSetup(update,download.Token));
+                restart=true;
+            } catch(OperationCanceledException) {
+                status.Text="Обновление установщика отменено.";
+            } catch(Exception e) {
+                status.Text="Не удалось обновить установщик. Можно продолжить работу или повторить попытку.";
+                MessageBox.Show(this,e.Message+"\nПроверьте доступ на запись в папку установщика или скачайте EXE вручную.\n"+Installer.Latest,
+                    "Обновление установщика",MessageBoxButtons.OK,MessageBoxIcon.Warning);
+            } finally {
+                download.Dispose();download=null;busy=false;
+                fields.Enabled=release.Enabled=true;
+                action.Enabled=canRun;restore.Enabled=canRestore;action.Text=caption;
+                bar.Style=ProgressBarStyle.Continuous;
+            }
+            if(restart) Close();
         }
         async void SelectGame() {
             renderer.Checked=false;
@@ -190,7 +233,7 @@ namespace ArcholosRu {
             if(undo && Installer.Plugins.Any(p=>Installer.OwnPlugin(root,p))) prompt+="\nУстановленные программой плагины Union также будут удалены.";
             if(undo && MessageBox.Show(this,prompt,"Откат русификатора",
                     MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
-            busy=true; fields.Enabled=action.Enabled=restore.Enabled=false;
+            busy=true; release.Enabled=fields.Enabled=action.Enabled=restore.Enabled=false;
             download=new CancellationTokenSource();
             if (!undo && zip==null) { action.Text="Отменить загрузку"; action.Enabled=true; }
             bar.Value=0;status.Text="Проверка сборки игры…";
@@ -230,7 +273,7 @@ namespace ArcholosRu {
             } catch(Exception ex) {
                 UpdateState();bar.Value=0;status.Text="Операция не завершена. Проверьте сообщение установщика.";
                 MessageBox.Show(this,ex.Message,Text,MessageBoxButtons.OK,MessageBoxIcon.Warning);
-            } finally {download.Dispose();download=null;busy=false;fields.Enabled=true;}
+            } finally {download.Dispose();download=null;busy=false;release.Enabled=fields.Enabled=true;}
         }
     }
 }

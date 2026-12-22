@@ -64,6 +64,22 @@ class Checks {
         string link="https://github.com/kaifaty/archolos-ru-text/releases/tag/";
         Check(!Installer.NewerRelease(link+Installer.Tag) && !Installer.NewerRelease(link+"v2.0.1.27583160.2") &&
               Installer.NewerRelease(link+"v2.0.1.27583160.10") && Installer.NewerRelease(link+"v2.0.2.27583161"),"Release versions");
+        var metadata="{\"tag_name\":\"v2.0.2.27583161\",\"draft\":false,\"prerelease\":false,\"assets\":["+
+            "{\"name\":\"Archolos-RU-Setup.exe\",\"state\":\"uploaded\",\"size\":81920,\"digest\":\"sha256:"+new string('a',64)+
+            "\",\"browser_download_url\":\"https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.2.27583161/Archolos-RU-Setup.exe\"}]}";
+        Func<string,Installer.SetupAsset> readRelease=json=>Installer.ReadRelease(new MemoryStream(Encoding.UTF8.GetBytes(json)));
+        Check(readRelease(metadata).size==81920 && readRelease(metadata.Replace("false","true"))==null,"Setup release channel");
+        foreach(var invalid in new[]{metadata.Replace("sha256:","md5:"),metadata.Replace("github.com","example.org")}) {
+            try {readRelease(invalid);throw new Exception("Invalid update metadata accepted");} catch(InvalidDataException){}
+        }
+        string setup=Path.Combine(scratch,"setup.exe"),candidate=setup+".tmp";
+        File.WriteAllText(setup,"old");File.WriteAllText(candidate,"corrupt");
+        try {
+            Installer.ReplaceSetup(setup,candidate,"sha256:"+new string('a',64),Guid.NewGuid().ToString("N"),CancellationToken.None);
+            throw new Exception("Invalid setup accepted");
+        } catch(InvalidDataException){}
+        Check(Quiet(setup)=="old","Invalid update changed setup");
+        Console.WriteLine("PASS self-update metadata, release channel and damaged download");
         string patch=correct.Replace("27583160","27583161") + "\"language\" \"polish\"\r\n";
         File.WriteAllText(manifest,patch);
         Installer.Validate(root,false);

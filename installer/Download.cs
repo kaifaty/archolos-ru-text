@@ -10,7 +10,7 @@ namespace ArcholosRu {
     internal static partial class Installer {
         const string Releases="https://github.com/kaifaty/archolos-ru-text/releases/";
         internal const string Latest=Releases+"latest";
-        internal const string Tag="v2.0.1.27583160.5";
+        internal const string Tag="v2.0.1.27583160.6";
         const string TextRelease=Releases+"download/v2.0.1.27583160.4/";
         const string SpeechRelease="https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.27571737/";
         const string Cache="ARU-27583160-A-download";
@@ -28,23 +28,13 @@ namespace ArcholosRu {
             }
             return false;
         }
-        internal static bool CheckRelease() {
-            ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
-            var req=(HttpWebRequest)WebRequest.Create(Latest);
-            req.Method="HEAD";
-            req.UserAgent="Archolos-RU-Setup/"+Tag;
-            req.Timeout=6000;
-            req.AllowAutoRedirect=false;
-            using(var response=(HttpWebResponse)req.GetResponse())
-                return NewerRelease(response.Headers["Location"]);
-        }
         static string Cached(string dir,string name) {
             string file=Path.Combine(dir,name+".part");
             Require(!File.Exists(file) || (File.GetAttributes(file)&FileAttributes.ReparsePoint)==0,"Недопустимая ссылка в папке загрузки.");
             return file;
         }
-        static void Transfer(string url,string file,long total,Action<long> tick,CancellationToken cancel) {
-            long start=File.Exists(file) ? new FileInfo(file).Length : 0;
+        static void Transfer(string url,string file,long total,Action<long> tick,CancellationToken cancel,bool newFile=false) {
+            long start=!newFile && File.Exists(file) ? new FileInfo(file).Length : 0;
             if(start>=total) start=0;
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
             var req=(HttpWebRequest)WebRequest.Create(url);
@@ -61,7 +51,7 @@ namespace ArcholosRu {
                     "Сервер вернул неожиданный диапазон данных.");
                 Require(response.ContentLength<0 || response.ContentLength==total-start,"Сервер вернул файл другой длины.");
                 using(var input=response.GetResponseStream())
-                using(var dest=new FileStream(file,start==0?FileMode.Create:FileMode.Append,FileAccess.Write,FileShare.None)) {
+                using(var dest=new FileStream(file,newFile?FileMode.CreateNew:start==0?FileMode.Create:FileMode.Append,FileAccess.Write,FileShare.None)) {
                     byte[] buf=new byte[128*1024];
                     long pos=start;
                     var timer=Stopwatch.StartNew();
