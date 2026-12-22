@@ -66,7 +66,7 @@ class Checks {
         string correct=File.ReadAllText(manifest);
         string link="https://github.com/kaifaty/archolos-ru-text/releases/tag/";
         Check(!Installer.NewerRelease(link+Installer.Tag) && !Installer.NewerRelease(link+"v2.0.1.27583160.2") &&
-              Installer.NewerRelease(link+"v2.0.1.27583160.10") && Installer.NewerRelease(link+"v2.0.2.27583161"),"Release versions");
+              Installer.NewerRelease(link+"v2.0.1.27583160.11") && Installer.NewerRelease(link+"v2.0.2.27583161"),"Release versions");
         var metadata="{\"tag_name\":\"v2.0.2.27583161\",\"draft\":false,\"prerelease\":false,\"assets\":["+
             "{\"name\":\"Archolos-RU-Setup.exe\",\"state\":\"uploaded\",\"size\":81920,\"digest\":\"sha256:"+new string('a',64)+
             "\",\"browser_download_url\":\"https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.2.27583161/Archolos-RU-Setup.exe\"}]}";

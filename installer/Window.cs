@@ -8,7 +8,7 @@ using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
 [assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0 в Steam.")]
-[assembly: AssemblyVersion("2.0.1.12")]
+[assembly: AssemblyVersion("2.0.1.13")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
@@ -58,6 +58,7 @@ namespace ArcholosRu {
         }
         Window() {
             Text="Архолос  •  Русификатор " + Assembly.GetExecutingAssembly().GetName().Version;
+            Icon=Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location);
             StartPosition=FormStartPosition.CenterScreen;
             Font=new Font("Segoe UI",10F);
             AutoScaleDimensions=new SizeF(96,96);
@@ -68,7 +69,9 @@ namespace ArcholosRu {
             BackColor=Color.FromArgb(248,246,241); ForeColor=Ink;
             var head=new Panel {BackColor=Ink}; head.SetBounds(0,0,650,94); Controls.Add(head);
             Note(head,"Версия " + Assembly.GetExecutingAssembly().GetName().Version,488,26,145,26,Font,Color.WhiteSmoke);
-            Note(head,"Архолос  /  Русский язык",28,13,451,43,new Font("Georgia",20,FontStyle.Bold),Color.FromArgb(247,220,166));
+            var crest=new PictureBox { Image=Icon.ToBitmap(), SizeMode=PictureBoxSizeMode.Zoom };
+            crest.SetBounds(30,14,34,34); head.Controls.Add(crest);
+            Note(head,"Архолос  /  Русский язык",72,13,407,43,new Font("Georgia",20,FontStyle.Bold),Color.FromArgb(247,220,166));
             release.SetBounds(30,58,598,26);
             release.LinkColor=Color.WhiteSmoke; release.ActiveLinkColor=Color.Gold;
             release.Text="Проверяю обновления установщика на GitHub…";
