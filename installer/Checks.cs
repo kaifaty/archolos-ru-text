@@ -66,7 +66,7 @@ class Checks {
         string correct=File.ReadAllText(manifest);
         string link="https://github.com/kaifaty/archolos-ru-text/releases/tag/";
         Check(!Installer.NewerRelease(link+Installer.Tag) && !Installer.NewerRelease(link+"v2.0.1.27583160.2") &&
-              Installer.NewerRelease(link+"v2.0.1.27583160.11") && Installer.NewerRelease(link+"v2.0.2.27583161"),"Release versions");
+              Installer.NewerRelease(link+"v2.0.1.27583160.12") && Installer.NewerRelease(link+"v2.0.2.27583161"),"Release versions");
         var metadata="{\"tag_name\":\"v2.0.2.27583161\",\"draft\":false,\"prerelease\":false,\"assets\":["+
             "{\"name\":\"Archolos-RU-Setup.exe\",\"state\":\"uploaded\",\"size\":81920,\"digest\":\"sha256:"+new string('a',64)+
             "\",\"browser_download_url\":\"https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.2.27583161/Archolos-RU-Setup.exe\"}]}";
@@ -143,6 +143,7 @@ class Checks {
         Check(Installer.Installed(root),"No journal");
         foreach(var asset in Installer.Assets) Check(Sum(Path.Combine(data,asset.Key))==asset.Value,"Incorrect asset "+asset.Key);
         Check(Quiet(sys).Contains("Language = RUS"),"Language");
+        Check(Regex.IsMatch(Quiet(sys),@"(?im)^FPS_Limit[ \t]*=[ \t]*60\b"),"Default limit");
         foreach (var value in new[]{"subTitles=1","subTitlesPlayer=1","subTitlesNoise=1","soundEnabled=1","speechVolume=0.500"}) Check(Quiet(ini).Contains(value),"Missing "+value);
         Check(Sum(save)==original[save] && Sum(scripts)==original[scripts],"Other files changed");
         Console.WriteLine("PASS 8 payloads match SHA-256, settings enabled, saves and "+language+" scripts unchanged");
@@ -257,6 +258,14 @@ class Checks {
             original.Add(ownSettings,Sum(ownSettings));
             Console.WriteLine("PASS GD3D11 SK9 download, existing renderer, conflict, partial failure, edited DLL, 1416 files, no-op and user settings");
         }
+        File.AppendAllText(sys,"\r\n;keep-user-option\r\n",bytes);
+        foreach (var fps in new[]{"90","120","0"}) {
+            Installer.Install(root,null,true,delegate(int pct,string msg){
+                Check(pct==0 || msg.Contains("SystemPack.ini"),"Unexpected file transfer");
+            },fps:fps);
+            Check(Installer.FrameLimit(root)==fps && File.GetLastWriteTimeUtc(voice)==stamp,"Limit change");
+        }
+        Console.WriteLine("PASS 60, 90, 120 and uncapped, settings-only updates");
         string protectedPath=Path.Combine(data,"Archolos_RU_Text.mod");
         File.AppendAllText(protectedPath,"user edit");
         try { Installer.Install(root,zip,true,delegate{}); throw new Exception("Modified file overwritten"); } catch(InvalidDataException){}
@@ -266,6 +275,8 @@ class Checks {
         File.WriteAllText(manifest,mismatch);
         Installer.Restore(root,delegate{});
         Check(Quiet(ini)==g+"\r\n;kept-after-game-launch\r\n","Config merge");
+        Check(Quiet(sys)==s+"\r\n;keep-user-option\r\n","FPS restore");
+        File.WriteAllText(sys,s,bytes);
         File.WriteAllText(ini,g,bytes); File.WriteAllText(manifest,correct); assertClean();
         Console.WriteLine("PASS restore after Steam update, previous font and config restored, user edits preserved");
         if(zip==null) { Console.WriteLine("Online checks passed.");return; }
