@@ -36,7 +36,9 @@ namespace ArcholosRu {
         static void Require(bool ok, string why) { if (!ok) throw new InvalidDataException(why); }
         static string Hash(string path) {
             if (!File.Exists(path)) return "-";
-            using (var stream = File.OpenRead(path))
+            using (var stream = File.OpenRead(path)) return Hash(stream);
+        }
+        static string Hash(Stream stream) {
             using (var sha = SHA256.Create())
                 return BitConverter.ToString(sha.ComputeHash(stream)).Replace("-", "").ToLowerInvariant();
         }
@@ -288,7 +290,7 @@ namespace ArcholosRu {
                 if (update) File.Replace(Path.Combine(staging,"plan.txt"),Path.Combine(backup,"plan.txt"),null);
             } catch (Exception installError) {
                 try {
-                    if (!update) Restore(root,delegate {});
+                    if (!update) Restore(root,delegate {},false);
                     while (update && done>0) {
                         var item=plan[--done];
                         string dest=Target(root,item[0]);
@@ -383,9 +385,14 @@ namespace ArcholosRu {
             return update ? "Обновление завершено. Настройки игры и исходная резервная копия сохранены." :
                 "Готово. Запускайте «Архолос» через Steam. Для отката сохраните программу.";
         }
-        internal static string Restore(string root, Action<int,string> progress) {
+        internal static string Restore(string root, Action<int,string> progress,bool renderer=true) {
             CheckClosed(root);
             Validate(root,true);
+            if (renderer && !Installed(root) && (OwnRenderer(root) || Plugins.Any(p=>OwnPlugin(root,p)))) {
+                if(OwnRenderer(root)) RemoveRenderer(root,progress);
+                ChangePlugins(root,new Plugin[0],progress,CancellationToken.None);
+                return "Дополнительные компоненты удалены.";
+            }
             string backup=Backup(root);
             var plan=ReadPlan(backup);
             var work=new List<Action>();
@@ -419,6 +426,11 @@ namespace ArcholosRu {
                 });
             }
             CheckClosed(root);
+            if(renderer) {
+                foreach(var p in Plugins.Where(p=>OwnPlugin(root,p))) CheckPlugin(root,p);
+                if(OwnRenderer(root)) RemoveRenderer(root,progress);
+                ChangePlugins(root,new Plugin[0],progress,CancellationToken.None);
+            }
             for(int i=0;i<work.Count;i++) {
                 progress(70+i*28/work.Count,"Восстановление файлов и настроек");
                 work[i]();

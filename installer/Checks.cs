@@ -135,6 +135,82 @@ class Checks {
         Check(File.GetLastWriteTimeUtc(voice)==stamp && Sum(ini)==edited && Sum(journal)==initial &&
               Sum(Path.Combine(Installer.Backup(root),Path.GetFileName(font)+".old"))==originalFont,"Modified previous installation");
         Console.WriteLine("PASS no-op, interrupted update, repair, original backup, settings and unchanged voice");
+        if (zip==null || Environment.GetEnvironmentVariable("ARCHOLOS_CHECK_DX11")=="1") {
+            foreach(var file in new[]{@"Data\Union.vdf",@"Data\KM_Plugins.mod",@"System\Union.patch"}) {
+                var dest=Path.Combine(root,file);
+                File.Copy(Path.Combine(live,file),dest);
+                original.Add(dest,Sum(dest));
+            }
+            var none=new Installer.Plugin[0];
+            var all=Installer.Plugins;
+            var first=all[0];
+            string foreign=Path.Combine(data,first.Name);
+            File.WriteAllText(foreign,"foreign");
+            try {Installer.ChangePlugins(root,all,delegate{},CancellationToken.None);throw new Exception("Conflict accepted");}
+            catch(InvalidDataException){}
+            Check(Quiet(foreign)=="foreign" && !Installer.OwnPlugin(root,first),"Foreign file claimed");
+            File.Delete(foreign);
+            string baseIni=Quiet(ini);
+            File.AppendAllText(ini,"\r\n[ZSAVESBACKUPER]\r\nBackupToSlotMax=20\r\n",bytes);
+            try {Installer.ChangePlugins(root,all,delegate{},CancellationToken.None);throw new Exception("Conflicting slot backup enabled");}
+            catch(InvalidDataException){}
+            File.WriteAllText(ini,baseIni,bytes);
+            Check(Installer.ChangePlugins(root,all,delegate{},CancellationToken.None),"Missing plugins");
+            foreach(var p in all)
+                Check(Installer.OwnPlugin(root,p) && Sum(Path.Combine(data,p.Name))==p.Digest,"Wrong plugin "+p.Name);
+            Check(!Installer.ChangePlugins(root,all,delegate{},CancellationToken.None),"Redundant change");
+            Check(Quiet(ini).Contains("BackupToSlotMax=1\r\n") && Quiet(ini).Contains("BackupToDirLimit=10"),"Unsafe save settings");
+            Installer.ChangePlugins(root,all.Skip(1),delegate{},CancellationToken.None);
+            Check(!File.Exists(foreign) && all.Skip(1).All(p=>Installer.OwnPlugin(root,p)),"Independent selection");
+            Installer.ChangePlugins(root,all.Take(1),delegate{},CancellationToken.None);
+            Check(File.Exists(foreign) && all.Skip(1).All(p=>!File.Exists(Path.Combine(data,p.Name))),"Removal");
+            var copy=Path.Combine(scratch,"copy.vdf");
+            File.Copy(foreign,copy);
+            File.WriteAllText(foreign,"edit");
+            try {Installer.ChangePlugins(root,none,delegate{},CancellationToken.None);throw new Exception("Edited plugin removed");}
+            catch(InvalidDataException){}
+            Check(Quiet(foreign)=="edit","Edit lost");
+            File.Copy(copy,foreign,true);
+            File.WriteAllText(ini,baseIni,bytes);
+            Check(Sum(save)==original[save] && Sum(journal)==initial,"Plugin changed save or journal");
+            Console.WriteLine("PASS plugin selection, downloads, hashes, slot protection and user edits");
+            int systemFiles=Directory.GetFiles(gameDir,"*",SearchOption.AllDirectories).Length;
+            string proxy=Path.Combine(gameDir,"ddraw.dll"), ownSettings=Path.Combine(gameDir,"GD3D11","UserSettings.ini");
+            File.WriteAllText(proxy,"different renderer");
+            Installer.InstallRenderer(root,delegate {throw new Exception("Replaced existing renderer");},CancellationToken.None);
+            Check(!Installer.OwnRenderer(root) && Quiet(proxy)=="different renderer","Existing renderer affected");
+            File.Delete(proxy);
+            bool failed=false;
+            try {
+                Installer.InstallRenderer(root,delegate(int pct,string msg){
+                    if (pct>=76) {failed=true; throw new IOException("renderer fault");}
+                },CancellationToken.None);
+            } catch(IOException) {if(!failed) throw;}
+            Check(failed && Directory.GetFiles(gameDir,"*",SearchOption.AllDirectories).Length==systemFiles &&
+                    !Installer.OwnRenderer(root),"Partially installed DX11");
+            string other=Path.Combine(gameDir,"d3dcompiler_47.dll");
+            File.WriteAllText(other,"other app");
+            try { Installer.InstallRenderer(root,delegate{},CancellationToken.None); throw new Exception("Conflict ignored"); }
+            catch(InvalidDataException) {}
+            Check(!Installer.OwnRenderer(root) && Quiet(other)=="other app" && !File.Exists(proxy),"Shared DLL overwritten");
+            File.Delete(other);
+            Check(Installer.InstallRenderer(root,delegate{},CancellationToken.None),"Skipped eligible DX11");
+            Check(Installer.OwnRenderer(root) && Sum(proxy)=="1a4a402c1ea303807cfcae8c8a10487051f7d6c5d82afa74f98efa31a223e627" &&
+                    Directory.GetFiles(gameDir,"*",SearchOption.AllDirectories).Length==systemFiles+1416,"Renderer files");
+            string saved=Path.Combine(scratch,"saved-compiler.dll");
+            File.Move(other,saved);
+            File.WriteAllText(other,"edited by user");
+            try { Installer.Restore(root,delegate{}); throw new Exception("Changed renderer overwritten"); }
+            catch(InvalidDataException) {}
+            Check(Quiet(other)=="edited by user" && File.Exists(proxy) && Sum(journal)==initial,"Partial rollback");
+            File.Delete(other);
+            File.Move(saved,other);
+            File.WriteAllText(ownSettings,"test settings");
+            Installer.InstallRenderer(root,delegate {throw new Exception("Unnecessary DX11 download");},CancellationToken.None);
+            Check(Quiet(ownSettings)=="test settings" && Sum(journal)==initial,"Settings or language journal changed");
+            original.Add(ownSettings,Sum(ownSettings));
+            Console.WriteLine("PASS GD3D11 SK9 download, existing renderer, conflict, partial failure, edited DLL, 1416 files, no-op and user settings");
+        }
         string protectedPath=Path.Combine(data,"Archolos_RU_Text.mod");
         File.AppendAllText(protectedPath,"user edit");
         try { Installer.Install(root,zip,true,delegate{}); throw new Exception("Modified file overwritten"); } catch(InvalidDataException){}

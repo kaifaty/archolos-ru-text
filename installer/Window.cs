@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 using System.IO;
 using System.Threading.Tasks;
@@ -7,12 +8,13 @@ using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
 [assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для польской версии Steam.")]
-[assembly: AssemblyVersion("2.0.1.6")]
+[assembly: AssemblyVersion("2.0.1.8")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
         readonly TextBox game = new TextBox(), bundle = new TextBox();
-        readonly CheckBox reactions = new CheckBox();
+        readonly CheckBox reactions = new CheckBox(), renderer = new CheckBox();
+        readonly CheckBox[] plugins=Installer.Plugins.Select(p=>new CheckBox {Text=p.Caption}).ToArray();
         readonly ProgressBar bar = new ProgressBar();
         readonly Label status = new Label();
         readonly Button action = new Button(), restore = new Button();
@@ -55,7 +57,8 @@ namespace ArcholosRu {
             Font=new Font("Segoe UI",10F);
             AutoScaleDimensions=new SizeF(96,96);
             AutoScaleMode=AutoScaleMode.Dpi;
-            ClientSize=new Size(650,509);
+            int extraHeight=26*plugins.Length+25;
+            ClientSize=new Size(650,513+extraHeight);
             FormBorderStyle=FormBorderStyle.FixedDialog; MaximizeBox=false;
             BackColor=Color.FromArgb(248,246,241); ForeColor=Ink;
             var head=new Panel {BackColor=Ink}; head.SetBounds(0,0,650,94); Controls.Add(head);
@@ -69,7 +72,7 @@ namespace ArcholosRu {
                 catch(Exception) { MessageBox.Show(this,"Откройте в браузере " + Installer.Latest); }
             };
             head.Controls.Add(release);
-            fields.SetBounds(32,112,589,222); Controls.Add(fields);
+            fields.SetBounds(32,103,589,254+extraHeight); Controls.Add(fields);
             Row("Папка игры в Steam",game,0,delegate {
                 using(var dlg=new FolderBrowserDialog {Description="Выберите папку Архолоса с Data и System", ShowNewFolderButton=false}) {
                     if(dlg.ShowDialog(this)==DialogResult.OK) { game.Text=dlg.SelectedPath; SelectGame(); }
@@ -78,22 +81,28 @@ namespace ArcholosRu {
             Row("Источник перевода и озвучки",bundle,67,delegate(object sender,EventArgs e) {
                 var button=(Button)sender;
                 if(bundle.Text!=Online) {
-                    bundle.Text=Online;button.Text="Обзор…";UpdateState();return;
+                    bundle.Text=Online;button.Text="Обзор…";UpdateStatus();return;
                 }
                 using(var dlg=new OpenFileDialog {Filter="Архив ZIP|*.zip",Title="Выберите "+Installer.Bundle}) {
                     try { dlg.FileName=Installer.FindBundle(); } catch(IOException) { }
-                    if(dlg.ShowDialog(this)==DialogResult.OK) { bundle.Text=dlg.FileName; button.Text="Из сети"; UpdateState(); }
+                    if(dlg.ShowDialog(this)==DialogResult.OK) { bundle.Text=dlg.FileName; button.Text="Из сети"; UpdateStatus(); }
                 }
             });
             reactions.Text="Установить также 274 синтетические реакции";
             reactions.Checked=true; reactions.SetBounds(0,134,582,27); fields.Controls.Add(reactions);
-            Note(fields,"Оставьте в Steam польский язык (Polski). Русские меню, субтитры и речь включаются в игре. Для первой установки нужно до 2,56 ГБ.",0,171,582,51,Font,Ink);
-            bar.SetBounds(32,342,586,8); Controls.Add(bar);
-            status.SetBounds(30,365,589,57); status.UseMnemonic=false; Controls.Add(status);
-            action.SetBounds(32,435,586,47); action.Font=new Font(Font,FontStyle.Bold);
+            renderer.SetBounds(0,164,582,27); fields.Controls.Add(renderer);
+            Note(fields,"Плагины Union  ·  снимите флажок для удаления",0,194,582,23,new Font(Font,FontStyle.Bold),Ink);
+            for(int i=0;i<plugins.Length;i++) {
+                plugins[i].SetBounds(0,218+i*26,585,25);
+                fields.Controls.Add(plugins[i]);
+            }
+            Note(fields,"Оставьте в Steam польский язык (Polski). Русские меню, субтитры и речь включаются в игре. Для перевода нужно до 2,56 ГБ, для DX11 ещё 60 МБ.",0,203+extraHeight,582,51,Font,Ink);
+            bar.SetBounds(32,362+extraHeight,586,8); Controls.Add(bar);
+            status.SetBounds(30,380+extraHeight,589,57); status.UseMnemonic=false; Controls.Add(status);
+            action.SetBounds(32,448+extraHeight,586,47); action.Font=new Font(Font,FontStyle.Bold);
             action.BackColor=Brass; action.ForeColor=Color.White; action.FlatStyle=FlatStyle.Flat;
             action.FlatAppearance.BorderSize=0; action.Click+=Run; Controls.Add(action);
-            restore.SetBounds(418,435,200,47); restore.Text="Откатить установку";
+            restore.SetBounds(418,448+extraHeight,200,47); restore.Text="Откатить установку";
             restore.UseVisualStyleBackColor=true; restore.Click+=Run; Controls.Add(restore);
             FormClosing+=delegate(object sender,FormClosingEventArgs e) { e.Cancel=busy; };
             Shown+=async delegate {
@@ -112,6 +121,7 @@ namespace ArcholosRu {
             };
         }
         async void SelectGame() {
+            renderer.Checked=false;
             UpdateState();
             string root=game.Text;
             if (root.Length==0) return;
@@ -130,11 +140,32 @@ namespace ArcholosRu {
             bool installed=game.TextLength>0 && Installer.Installed(game.Text);
             reactions.Enabled=!installed;
             if (installed) reactions.Checked=File.Exists(Path.Combine(game.Text,"Data",Installer.Reactions));
-            restore.Visible=restore.Enabled=installed;
-            action.Width=installed ? restore.Left-action.Left-12 : bar.Width;
+            bool managed=game.TextLength>0 && Installer.OwnRenderer(game.Text);
+            bool proxy=game.TextLength>0 && Installer.HasProxy(game.Text);
+            renderer.Enabled=game.TextLength>0 && !proxy && !managed;
+            renderer.Text=managed ? (proxy ? "DirectX 11 установлен программой. Откат также удалит GD3D11." :
+                "Файлы DX11 неполны. Выполните откат перед повторной установкой.") :
+                proxy ? "DX11 пропущен. В папке System уже есть ddraw.dll." :
+                "Скачать и установить рендерер DirectX 11 (GD3D11 SK9, 12,8 МБ с GitHub)";
+            if (!renderer.Enabled) renderer.Checked=managed && proxy;
+            bool withPlugins=false;
+            for(int i=0;i<plugins.Length;i++) {
+                var p=Installer.Plugins[i];
+                bool own=game.TextLength>0 && Installer.OwnPlugin(game.Text,p);
+                bool other=game.TextLength>0 && !own && Installer.OtherPlugin(game.Text,p);
+                plugins[i].Enabled=game.TextLength>0 && !other;
+                plugins[i].Checked=own || other;
+                plugins[i].Text=other ? p.Name+"  ·  установлен отдельно" : p.Caption;
+                withPlugins|=own;
+            }
+            restore.Visible=restore.Enabled=installed || managed || withPlugins;
+            action.Width=restore.Enabled ? restore.Left-action.Left-12 : bar.Width;
             action.Text=installed ? "Проверить и обновить" : "Установить русский язык";
             action.Enabled=game.TextLength>0 && bundle.TextLength>0;
-            status.Text=installed ? "Закройте игру. Загрузятся только изменившиеся или недостающие файлы. Настройки и резервная копия сохранятся." :
+            UpdateStatus();
+        }
+        void UpdateStatus() {
+            status.Text=game.TextLength>0 && Installer.Installed(game.Text) ? "Закройте игру. Загрузятся только изменившиеся или недостающие файлы. Настройки и резервная копия сохранятся." :
                 game.TextLength==0 ? "Укажите папку Архолоса в библиотеке Steam." :
                 bundle.Text==Online ? "Закройте игру. Файлы со шрифтом Train Studio загрузятся с GitHub. Через «Обзор…» можно выбрать локальный ZIP." :
                 "Закройте игру. Файлы ZIP будут проверены перед установкой. Прежние версии сохранятся для отката.";
@@ -153,7 +184,11 @@ namespace ArcholosRu {
             }
             string root=game.Text, zip=bundle.Text==Online ? null : bundle.Text;
             bool extra=reactions.Checked, undo=sender==restore;
-            if(undo && MessageBox.Show(this,"Вернуть прежние файлы и настройки?","Откат русификатора",
+            var selected=Installer.Plugins.Where((p,i)=>plugins[i].Enabled && plugins[i].Checked).ToArray();
+            bool dx=renderer.Enabled && renderer.Checked;
+            string prompt=Installer.OwnRenderer(root) ? "Удалить установленный программой GD3D11 и откатить русификатор?" : "Вернуть прежние файлы и настройки?";
+            if(undo && Installer.Plugins.Any(p=>Installer.OwnPlugin(root,p))) prompt+="\nУстановленные программой плагины Union также будут удалены.";
+            if(undo && MessageBox.Show(this,prompt,"Откат русификатора",
                     MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
             busy=true; fields.Enabled=action.Enabled=restore.Enabled=false;
             download=new CancellationTokenSource();
@@ -161,6 +196,33 @@ namespace ArcholosRu {
             bar.Value=0;status.Text="Проверка сборки игры…";
             try {
                 string result=await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token));
+                if(!undo && (selected.Length>0 || Installer.Plugins.Any(p=>Installer.OwnPlugin(root,p)))) {
+                    action.Text="Отменить загрузку плагинов";
+                    action.Enabled=true;
+                    try {
+                        bool changed=await Task.Run(()=>Installer.ChangePlugins(root,selected,Report,download.Token));
+                        if(changed) result="Русификатор установлен. Выбор плагинов Union применён.";
+                    } catch(OperationCanceledException) {
+                        result="Русификатор установлен. Загрузка плагинов отменена.";
+                        dx=false;
+                    } catch(Exception problem) {
+                        throw new IOException("Русификатор установлен. Проверьте плагины Union.\n"+problem.Message,problem);
+                    }
+                }
+                if(!undo && dx) {
+                    action.Text="Отменить загрузку DX11";
+                    action.Enabled=true;
+                    bar.Value=0;
+                    try {
+                        bool added=await Task.Run(()=>Installer.InstallRenderer(root,Report,download.Token));
+                        result=added ? "Русификатор и GD3D11 SK9 установлены. Запускайте игру через Steam." :
+                            "Русификатор установлен. Обнаружен существующий рендерер. DX11 пропущен.";
+                    } catch(OperationCanceledException) {
+                        result="Русификатор установлен. Загрузка DX11 отменена.";
+                    } catch(Exception problem) {
+                        throw new IOException("Русификатор установлен. Не удалось установить DX11.\n"+problem.Message,problem);
+                    }
+                }
                 UpdateState();status.Text=result;bar.Value=100;
                 MessageBox.Show(this,result,Text,MessageBoxButtons.OK,MessageBoxIcon.Information);
             } catch(OperationCanceledException) {
