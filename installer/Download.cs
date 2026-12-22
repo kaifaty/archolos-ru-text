@@ -8,7 +8,7 @@ using System.Threading;
 
 namespace ArcholosRu {
     internal static partial class Installer {
-        const string CurrentRelease="https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.1.27583160.1/";
+        const string CurrentRelease="https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.1.27583160.2/";
         const string SpeechRelease="https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.27571737/";
         const string Cache="ARU-27583160-A-download";
         const string Layout="Font-A.zip", Classic="GothicHR.zip";
@@ -23,7 +23,7 @@ namespace ArcholosRu {
             if(start>=total) start=0;
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
             var req=(HttpWebRequest)WebRequest.Create(url);
-            req.UserAgent="Archolos-RU-Setup/2.0.1.27583160.1";
+            req.UserAgent="Archolos-RU-Setup/2.0.1.27583160.2";
             req.Timeout=30000;
             req.ReadWriteTimeout=45000;
             if(url==ClassicUrl) req.Referer="https://worldofplayers.ru/resources/158/download";
@@ -93,7 +93,7 @@ namespace ArcholosRu {
                     progress(pct,"Шрифт A  ·  Gothic HR 4.0");
                     string output=Cached(dir,FontName);
                     if(Hash(output)!=Assets[name]) {
-                        var layout=Fetch(dir,Layout,CurrentRelease+Layout,36615,"037c765beef6198b39ebd08f5d5b6481b77f335785663b8c618d80ff9a9f587e",delegate{},cancel);
+                        var layout=Fetch(dir,Layout,CurrentRelease+Layout,28940,"93f7ba26ee72eb3ffb171481dff61ea4e0d15256a1ce94397c21b1ce508dc285",delegate{},cancel);
                         var classic=Fetch(dir,Classic,ClassicUrl,876394,"c28d09b96cc0a707960fe553e0bcfe692dc1be2a11f8d604b7a973a3084cafb9",delegate{},cancel);
                         if(File.Exists(output)) File.Delete(output);
                         BuildFont(layout,classic,output);

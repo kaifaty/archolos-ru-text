@@ -16,7 +16,8 @@ namespace ArcholosRu {
         internal const string Bundle = "Archolos-RU-Full-27583160-A.zip";
         const string Manifest = "appmanifest_1467450.acf";
         const string RestoreName = "Archolos-RU-restore-27583160-A";
-        const string PreviousFontHash = "a098334d199aa6b986d85e5cf4d22a068d4d54563e353fe57526aeea3f8733dc";
+        const string FirstFontHash = "a098334d199aa6b986d85e5cf4d22a068d4d54563e353fe57526aeea3f8733dc";
+        const string PreviousFontHash = "e18fd5bf81c6b87a692f0483cb63f4ae5bc3e60db97124501ff4c0714d04c487";
         const string Scripts = "e02d67203345cc6cffa2b53859b4d15e80e296b6ca8e7b5560dbab1ef2b72626";
         internal const string Reactions = "Archolos_RU_VoXtream3_Reactions_27571737.vdf";
         internal static readonly Dictionary<string,string> Assets = new Dictionary<string,string> {
@@ -27,7 +28,7 @@ namespace ArcholosRu {
             { "Archolos_RU_VoXtream3_Speech_27571737.vdf", "2a5eae24b11cea694185575dee362be641ba1dac7e85449823f63981e12429b1" },
             { "Archolos_RU_VoXtream3_Reactions_27571737.vdf", "c395ecd078e0c4d06e9c1c59965882de9644bb28001996f4a488150d67bd2c33" },
             { "Archolos_RU_Text.mod", "7e46d9b1ca494199f71fac45dfd5fd35b30ac987b165e53364880113fc686918" },
-            { "Archolos_RU_Fonts.vdf", "e18fd5bf81c6b87a692f0483cb63f4ae5bc3e60db97124501ff4c0714d04c487" },
+            { "Archolos_RU_Fonts.vdf", "6046d621e81dbc82b525f5c315a75b2ef6ed8a1e736b5dc8682871000b5e108c" },
         };
         static readonly string[] Settings = { "Gothic.ini", "SystemPack.ini" };
         static readonly Encoding ByteText = Encoding.GetEncoding(28591);
@@ -192,7 +193,7 @@ namespace ArcholosRu {
             { "Archolos_RU_VoXtream3_Speech_27571737.vdf", 432640034L },
             { "Archolos_RU_VoXtream3_Reactions_27571737.vdf", 2637089L },
             { "Archolos_RU_Text.mod", 48575573L },
-            { "Archolos_RU_Fonts.vdf", 5551309L },
+            { "Archolos_RU_Fonts.vdf", 1422541L },
         };
         static readonly string[] Known = Assets.Keys.Concat(Settings).ToArray();
         internal static bool Installed(string root) { return Directory.Exists(Backup(root)); }
@@ -311,7 +312,7 @@ namespace ArcholosRu {
                 string name=plan[i][0], before=plan[i][1], after=plan[i][2];
                 string file=Target(root,name), old=Path.Combine(backup,name+".old");
                 bool ini=Settings.Contains(name);
-                bool previousFont=name==FontName && after==PreviousFontHash;
+                bool previousFont=name==FontName && (after==FirstFontHash || after==PreviousFontHash);
                 Require(ini ? before!="-" : Assets[name]==after || previousFont,
                         "Неизвестный файл в резервной копии.");
                 progress(i*70/plan.Length,"Проверка  ·  " + name);
