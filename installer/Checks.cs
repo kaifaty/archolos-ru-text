@@ -278,17 +278,33 @@ class Checks {
             File.WriteAllText(proxy,"different renderer");
             Installer.ChangeRenderer(root,1,false,delegate {throw new Exception("Replaced existing renderer");},CancellationToken.None);
             Check(!Installer.OwnRenderer(root) && Quiet(proxy)=="different renderer","Existing renderer affected");
-            File.Delete(proxy);
+            string other=Path.Combine(gameDir,"d3dcompiler_47.dll");
+            File.WriteAllText(other,"other app");
+            string external=Path.Combine(root,Installer.ExternalZip);
             bool failed=false;
             try {
                 Installer.ChangeRenderer(root,1,false,delegate(int pct,string msg){
-                    if (pct>=76) {failed=true; throw new IOException("renderer fault");}
-                },CancellationToken.None);
+                    if (pct==100) {failed=true; throw new IOException("renderer fault");}
+                },CancellationToken.None,true);
             } catch(IOException) {if(!failed) throw;}
-            Check(failed && Directory.GetFiles(gameDir,"*",SearchOption.AllDirectories).Length==systemFiles &&
-                    !Installer.OwnRenderer(root),"Partially installed DX11");
-            string other=Path.Combine(gameDir,"d3dcompiler_47.dll");
-            File.WriteAllText(other,"other app");
+            Check(failed && Directory.GetFiles(gameDir,"*",SearchOption.AllDirectories).Length==systemFiles+2 &&
+                  Quiet(proxy)=="different renderer" && Quiet(other)=="other app" && !Installer.OwnRenderer(root) &&
+                  !Installer.HasExternalBackup(root),"Partial external renderer replacement");
+            Installer.ChangeRenderer(root,1,false,delegate{},CancellationToken.None,true);
+            Check(Installer.CurrentRenderer(root)==1 && File.Exists(external),"Missing external backup");
+            Installer.ChangeRenderer(root,Installer.Nightly12,false,delegate{},CancellationToken.None,true);
+            Check(Installer.CurrentRenderer(root)==Installer.Nightly12,"External DX11 to DX12");
+            string checksum=File.ReadAllText(external+".sha256");
+            File.WriteAllText(external+".sha256","bad");
+            try {Installer.ChangeRenderer(root,0,false,delegate{},CancellationToken.None);throw new Exception("Corrupt backup accepted");}
+            catch(InvalidDataException){}
+            Check(Installer.CurrentRenderer(root)==Installer.Nightly12 && Sum(external)==checksum,"Corrupt backup affected DX12");
+            File.WriteAllText(external+".sha256",checksum);
+            Installer.ChangeRenderer(root,0,false,delegate{},CancellationToken.None);
+            Check(Quiet(proxy)=="different renderer" && Quiet(other)=="other app" && !Installer.OwnRenderer(root) &&
+                !Installer.HasExternalBackup(root) && !File.Exists(ownSettings),"External renderer not restored");
+            Console.WriteLine("PASS external renderer consent, transaction failure, DX11 to DX12, damaged backup and restore");
+            File.Delete(proxy);
             try { Installer.ChangeRenderer(root,1,false,delegate{},CancellationToken.None); throw new Exception("Conflict ignored"); }
             catch(InvalidDataException) {}
             Check(!Installer.OwnRenderer(root) && Quiet(other)=="other app" && !File.Exists(proxy),"Shared DLL overwritten");

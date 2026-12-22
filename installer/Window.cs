@@ -8,7 +8,7 @@ using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
 [assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0 в Steam.")]
-[assembly: AssemblyVersion("2.0.1.19")]
+[assembly: AssemblyVersion("2.0.1.20")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
@@ -274,16 +274,18 @@ namespace ArcholosRu {
             bool enabled=game.TextLength>0 && renderer.SelectedIndex>=0;
             bool foreign=game.TextLength>0 && Installer.HasProxy(game.Text) && !Installer.OwnRenderer(game.Text);
             bool nightly=renderer.SelectedIndex==Installer.Nightly11 || renderer.SelectedIndex==Installer.Nightly12;
-            bool canUseDxvk=enabled && !foreign && renderer.SelectedIndex>0 && !nightly;
+            bool canUseDxvk=enabled && renderer.SelectedIndex>0 && !nightly;
             dxvk.Visible=dxvk.Enabled=canUseDxvk;
             if(!canUseDxvk) dxvk.Checked=false;
             graphicsHint.Visible=!canUseDxvk;
-            graphicsHint.Text=foreign ? "Найден сторонний ddraw.dll. Установщик сохранит ваш рендерер." :
+            graphicsHint.Text=foreign ? "Обнаружен ddraw.dll. Можно выбрать DX11 или DX12 с резервной копией." :
+                renderer.SelectedIndex==0 && Installer.HasExternalBackup(game.Text) ? "При отключении GD3D11 вернутся файлы прежнего рендерера." :
                 renderer.SelectedIndex==Installer.Nightly12 ? "DX12 включится автоматически. Если он недоступен, игра попробует DX11." :
                 nightly ? "Тестовая сборка Kirides с DirectX 11. DXVK для неё недоступен." :
                 "Выберите DX11 или DX12. Настройки Steam менять не нужно.";
-            graphics.Text=renderer.SelectedIndex==0 ? "Убрать GD3D11" : "Применить графику";
-            graphics.Enabled=enabled && !foreign && (renderer.SelectedIndex!=Installer.CurrentRenderer(game.Text)
+            graphics.Text=renderer.SelectedIndex!=0 || foreign ? "Применить графику" :
+                Installer.HasExternalBackup(game.Text) ? "Вернуть прежний" : "Убрать GD3D11";
+            graphics.Enabled=enabled && (renderer.SelectedIndex!=Installer.CurrentRenderer(game.Text)
                 || dxvk.Checked!=Installer.OwnDxvk(game.Text));
         }
         void UpdateState() {
@@ -293,8 +295,10 @@ namespace ArcholosRu {
             bool managed=game.TextLength>0 && Installer.OwnRenderer(game.Text);
             bool proxy=game.TextLength>0 && Installer.HasProxy(game.Text);
             bool foreign=proxy && !managed;
-            renderer.Enabled=game.TextLength>0 && !foreign;
-            renderer.SelectedIndex=foreign ? -1 : managed ? Installer.CurrentRenderer(game.Text) : 0;
+            renderer.Enabled=game.TextLength>0;
+            renderer.Items[0]=foreign ? "Оставить текущую графику" :
+                managed && Installer.HasExternalBackup(game.Text) ? "Вернуть прежнюю графику" : Installer.RendererNames[0];
+            renderer.SelectedIndex=managed ? Installer.CurrentRenderer(game.Text) : 0;
             dxvk.Checked=managed && Installer.OwnDxvk(game.Text);
             GraphicsState();
             bool withPlugins=false;
@@ -342,10 +346,19 @@ namespace ArcholosRu {
             bool useDxvk=dxvk.Checked;
             bool dx=graphics.Enabled;
             string prompt=Installer.OwnRenderer(root) ? "Удалить установленный программой GD3D11 и откатить русификатор?" : "Вернуть прежние файлы и настройки?";
+            bool saved=Installer.HasExternalBackup(root);
+            bool replaceExternal=!undo && dx && choice>0 && (saved || (Installer.HasProxy(root) && !Installer.OwnRenderer(root)));
+            if(replaceExternal && MessageBox.Show(this,
+                "Применить "+Installer.RendererNames[choice]+"?\n\n"+
+                "Установщик сохранит прежний ddraw.dll и заменяемые файлы графики в "+Installer.ExternalZip+
+                ". Другие моды, использующие эти файлы, могут перестать работать.\n\n"+
+                "Для отката выберите «Вернуть прежнюю графику».",
+                "Замена рендерера",MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
+            if(undo && saved) prompt="Вернуть прежнюю графику и откатить русификатор?";
             if(undo && Installer.Plugins.Any(p=>Installer.OwnPlugin(root,p))) prompt+="\nУстановленные программой плагины Union также будут удалены.";
             if(undo && MessageBox.Show(this,prompt,"Откат русификатора",
                     MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
-            if(!undo && dx && choice==0 && MessageBox.Show(this,"Удалить GD3D11 и DXVK, установленные этой программой? Настройки графики сохранятся.",
+            if(!undo && dx && choice==0 && MessageBox.Show(this,saved ? "Вернуть файлы прежнего рендерера из резервной копии?" : "Удалить GD3D11 и DXVK, установленные этой программой? Настройки графики сохранятся.",
                 "Отключить рендерер",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
             busy=true; release.Enabled=fields.Enabled=action.Enabled=restore.Enabled=false;
             download=new CancellationTokenSource();
@@ -374,8 +387,8 @@ namespace ArcholosRu {
                     bar.Value=0;
                     string prefix=graphicsOnly ? "" : "Русификатор установлен. ";
                     try {
-                        bool changed=await Task.Run(()=>Installer.ChangeRenderer(root,choice,useDxvk,Report,download.Token));
-                        result=prefix+(!changed ? "Графика не изменена." : choice==0 ? "Рендерер удалён." :
+                        bool changed=await Task.Run(()=>Installer.ChangeRenderer(root,choice,useDxvk,Report,download.Token,replaceExternal));
+                        result=prefix+(!changed ? "Графика не изменена." : choice==0 ? (saved ? "Прежняя графика восстановлена." : "Рендерер удалён.") :
                             "Выбрано — "+Installer.RendererNames[choice]+(useDxvk ? " с DXVK." : "."));
                     } catch(OperationCanceledException) {
                         result=prefix+"Загрузка графики отменена.";

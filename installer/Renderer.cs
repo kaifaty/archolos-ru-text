@@ -151,16 +151,73 @@ namespace ArcholosRu {
             after.Add(ApiIni,prepared);
         }
 
+        internal const string ExternalZip="Archolos-RU-restore-External.zip";
+        const string ExternalHash=ExternalZip+".sha256";
+        internal static bool HasExternalBackup(string root) {
+            return File.Exists(Path.Combine(root,ExternalZip)) || File.Exists(Path.Combine(root,ExternalHash));
+        }
+
+        // Only names from a verified renderer pack may be restored. Keep originals
+        // for overlapping paths across switches, and return the rest immediately.
+        static void StageExternal(string root,string stage,HashSet<string> outgoing,
+                                  Dictionary<string,string> originals,Dictionary<string,string> before,
+                                  Dictionary<string,string> after,CancellationToken cancel) {
+            string file=GraphicsPath(root,ExternalZip,false), stamp=GraphicsPath(root,ExternalHash,false);
+            const string proxy="System/ddraw.dll";
+            if(HasExternalBackup(root)) {
+                string problem="Проверьте резервную копию прежней графики: "+file;
+                Require(outgoing.Contains(proxy) && File.Exists(file) && File.Exists(stamp),problem);
+                before.Add(ExternalHash,Hash(stamp));
+                string digest=File.ReadAllText(stamp);
+                before.Add(ExternalZip,digest);
+                using(var src=File.OpenRead(file)) {
+                    Require(Hash(src)==digest,problem);
+                    src.Position=0;
+                    using(var zip=new ZipArchive(src,ZipArchiveMode.Read)) {
+                        bool found=false;
+                        int index=0;
+                        foreach(var e in zip.Entries) {
+                            cancel.ThrowIfCancellationRequested();
+                            string name=e.FullName;
+                            Require(outgoing.Remove(name),problem);
+                            if(String.Equals(name,proxy,StringComparison.OrdinalIgnoreCase)) found=true;
+                            string dest=Path.Combine(stage,index+++".original");
+                            e.ExtractToFile(dest);
+                            if(after.ContainsKey(name)) originals.Add(name,dest);
+                            else after.Add(name,dest);
+                        }
+                        Require(found,problem);
+                    }
+                }
+            }
+            if(originals.Count==0) return;
+            Require(originals.ContainsKey(proxy),"Нет исходного ddraw.dll в резервной копии.");
+            string saved=Path.Combine(stage,"external.zip");
+            using(var zip=ZipFile.Open(saved,ZipArchiveMode.Create)) {
+                foreach(var pair in originals) {
+                    cancel.ThrowIfCancellationRequested();
+                    zip.CreateEntryFromFile(pair.Value,pair.Key,CompressionLevel.NoCompression);
+                }
+            }
+            string checksum=Path.Combine(stage,"external.sha256");
+            File.WriteAllText(checksum,Hash(saved));
+            after.Add(ExternalZip,saved);
+            after.Add(ExternalHash,checksum);
+        }
+
         static void RemoveRenderer(string root,Action<int,string> progress) {
             ChangeRenderer(root,0,false,progress,CancellationToken.None);
         }
-        internal static bool ChangeRenderer(string root,int choice,bool dxvk,Action<int,string> progress,CancellationToken cancel) {
+        internal static bool ChangeRenderer(string root,int choice,bool dxvk,Action<int,string> progress,CancellationToken cancel,bool replaceExternal=false) {
             Require(choice>=0 && choice<RendererNames.Length && (!dxvk || (choice==1 || choice==2)),"Сначала выберите GD3D11.");
             Validate(root,choice==0);
             CheckClosed(root);
             var active=Renderers.Skip(1).Where(p=>File.Exists(p.Receipt(root))).ToList();
             Require(active.Count<=1,"Найдено несколько резервных архивов GD3D11. Проверьте папку игры.");
-            if(active.Count==0 && HasProxy(root) && choice!=0) return false;
+            bool external=active.Count==0 && HasProxy(root);
+            if(external && choice!=0 && !replaceExternal) return false;
+            bool saved=HasExternalBackup(root);
+            Require(!saved || active.Count==1,"Найдена прежняя резервная копия графики. Проверьте "+ExternalZip);
             if(OwnDxvk(root)) active.Add(Dxvk);
             var target=new List<GraphicsPack>();
             int packIndex=choice==Nightly12 ? Nightly11 : choice;
@@ -186,11 +243,14 @@ namespace ArcholosRu {
 
             var before=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
             var after=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
+            var outgoing=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var originals=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
             foreach(var pack in remove) {
                 progress(66,"Проверка "+pack.Name);
                 ReadPack(pack,pack.Receipt(root),(name,input)=>{
                     cancel.ThrowIfCancellationRequested();
                     string path=GraphicsPath(root,name,false);
+                    if(pack!=Dxvk) outgoing.Add(name);
                     if(!File.Exists(path)) return;
                     string expected=Hash(input);
                     Require(Hash(path)==expected,"Файл изменён. Перед заменой переместите его из игры.\n"+path);
@@ -208,13 +268,20 @@ namespace ArcholosRu {
                     ReadPack(pack,file,(name,input)=>{
                         cancel.ThrowIfCancellationRequested();
                         string path=GraphicsPath(root,name,false);
-                        Require(!File.Exists(path) || before.ContainsKey(name),"Сторонний файл не будет заменён.\n"+path);
+                        if(File.Exists(path) && !before.ContainsKey(name)) {
+                            Require(pack!=Dxvk && replaceExternal && (external || saved),
+                                "Сторонний файл не будет заменён.\n"+path);
+                            originals.Add(name,path);
+                            before.Add(name,Hash(path));
+                        }
                         string dest=Path.Combine(stage,after.Count+".new");
                         using(var output=new FileStream(dest,FileMode.CreateNew,FileAccess.Write)) input.CopyTo(output);
                         after.Add(name,dest);
                     });
                     after.Add(Path.GetFileName(pack.Receipt(root)),file);
                 }
+                if((saved && outgoing.Count!=0) || (external && choice>0))
+                    StageExternal(root,stage,outgoing,originals,before,after,cancel);
                 StageApi(root,stage,active.Contains(Nightly),choice,before,after);
                 CheckClosed(root);
                 cancel.ThrowIfCancellationRequested();
