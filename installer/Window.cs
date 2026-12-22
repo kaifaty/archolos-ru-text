@@ -5,9 +5,9 @@ using System.IO;
 using System.Threading.Tasks;
 using System.Threading;
 using System.Reflection;
-[assembly: AssemblyTitle("Архолос • Русификатор 2.0")]
-[assembly: AssemblyDescription("Русский текст, шрифт C и озвучка. Steam 27571737.")]
-[assembly: AssemblyVersion("2.0.1.0")]
+[assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
+[assembly: AssemblyDescription("Русский текст, шрифт A и озвучка. Steam 27583160.")]
+[assembly: AssemblyVersion("2.0.1.2")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
@@ -23,7 +23,7 @@ namespace ArcholosRu {
         static readonly Color Ink=Color.FromArgb(43,38,33), Brass=Color.FromArgb(110,69,20);
         [STAThread]
         static void Main() {
-            using(var gate=new Mutex(false,@"Local\ArcholosRU27571737C")) {
+            using(var gate=new Mutex(false,@"Local\ArcholosRU27583160A")) {
                 try { if (!gate.WaitOne(0)) { MessageBox.Show("Установщик уже открыт."); return; } }
                 catch(AbandonedMutexException) { }
                 Application.EnableVisualStyles();
@@ -59,7 +59,7 @@ namespace ArcholosRu {
             BackColor=Color.FromArgb(248,246,241); ForeColor=Ink;
             var head=new Panel {BackColor=Ink}; head.SetBounds(0,0,650,94); Controls.Add(head);
             Note(head,"Архолос  /  Русский язык",28,13,585,43,new Font("Georgia",20,FontStyle.Bold),Color.FromArgb(247,220,166));
-            Note(head,"Steam   ·   сборка 27571737   ·   шрифт C   ·   до 2,56 ГБ на диске игры",30,58,600,26,Font,Color.WhiteSmoke);
+            Note(head,"Steam   ·   сборка 27583160   ·   шрифт A   ·   до 2,56 ГБ на диске игры",30,58,600,26,Font,Color.WhiteSmoke);
             fields.SetBounds(32,112,589,222); Controls.Add(fields);
             Row("Папка игры в Steam",game,0,delegate {
                 using(var dlg=new FolderBrowserDialog {Description="Выберите папку Архолоса с Data и System", ShowNewFolderButton=false}) {

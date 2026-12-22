@@ -44,7 +44,7 @@ class Checks {
         File.Copy(Path.Combine(live,"Data","KM_ScriptsPL.mod"),scripts);
         File.Copy(Path.Combine(live,"vdfs.cfg"),Path.Combine(root,"vdfs.cfg"));
         File.WriteAllText(font,"previous font");
-        File.WriteAllText(manifest,"\"appid\" \"1467450\"\r\n\"installdir\" \"TheChroniclesOfMyrtana\"\r\n\"StateFlags\" \"4\"\r\n\"buildid\" \"27571737\"\r\n");
+        File.WriteAllText(manifest,"\"appid\" \"1467450\"\r\n\"installdir\" \"TheChroniclesOfMyrtana\"\r\n\"StateFlags\" \"4\"\r\n\"buildid\" \"27583160\"\r\n");
         string steam=Path.Combine(scratch,"Test Steam");
         Directory.CreateDirectory(Path.Combine(steam,"steamapps"));
         File.WriteAllText(Path.Combine(steam,"steamapps","libraryfolders.vdf"),"\"libraryfolders\"\r\n{\r\n\t\"path\" \""+Path.GetDirectoryName(apps).Replace(@"\",@"\\")+"\"\r\n}\r\n");
@@ -60,7 +60,7 @@ class Checks {
             Check(!Installer.Installed(root),"Restore folder left behind");
         };
         string correct=File.ReadAllText(manifest);
-        File.WriteAllText(manifest,correct.Replace("27571737","27571738"));
+        File.WriteAllText(manifest,correct.Replace("27583160","27571737"));
         try { Installer.Install(root,zip,true,delegate {}); throw new Exception("Incompatible build accepted"); }
         catch(InvalidDataException){}
         File.WriteAllText(manifest,correct);
@@ -104,7 +104,7 @@ class Checks {
         try { Installer.Restore(root,delegate{}); throw new Exception("Modified file deleted"); } catch(InvalidDataException){}
         Check(File.Exists(protectedPath) && Installer.Installed(root),"Edit lost");
         File.Move(protectedPath,Path.Combine(scratch,"user-edited.mod"));
-        File.WriteAllText(manifest,correct.Replace("27571737","27571738"));
+        File.WriteAllText(manifest,correct.Replace("27583160","27571737"));
         Installer.Restore(root,delegate{});
         Check(Quiet(ini)==g+"\r\n;kept-after-game-launch\r\n","Config merge");
         File.WriteAllText(ini,g,bytes); File.WriteAllText(manifest,correct); assertClean();

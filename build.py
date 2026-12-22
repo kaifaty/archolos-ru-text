@@ -9,8 +9,7 @@ from fonts import build_fonts
 
 ROOT = Path(__file__).resolve().parent
 SOURCES = {
-    "KM_ScriptsPL.mod": "3e58c02fda9dacabe4a54ab2b32048fbb6c8582d9b1fa77aff1e73d978ee305f",
-    "KM_ScriptsEN.mod": "788eb403ed281ed6ef07ff747b5499e82add87dbfe00dcc9434bf87b988b0d96",
+    "KM_ScriptsPL.mod": "e02d67203345cc6cffa2b53859b4d15e80e296b6ca8e7b5560dbab1ef2b72626",
 }
 # Two seconds after the source volume in VDFS DOS time.
 STAMP = 3961585665
@@ -23,9 +22,9 @@ def read_source(folder):
         if path.is_file():
             data = path.read_bytes()
             if hashlib.sha256(data).hexdigest() != digest:
-                raise ValueError(f"Unsupported {name}. Expected Steam build 27571737.")
+                raise ValueError(f"Unsupported {name}. Expected Steam build 27583160.")
             return data
-    raise FileNotFoundError("Select the Archolos game folder with Polish or English scripts.")
+    raise FileNotFoundError("Select the Archolos game folder with Polish scripts.")
 
 
 def encode(text):
@@ -118,7 +117,6 @@ def patch_dat(data, filename):
 
 
 def build_scripts(source):
-    # The validated PL and EN volumes have identical directory layouts.
     result = bytearray(source[:1016])
     label = b"Archolos_RU_Text.mod\nBased on " + source[:256].split(b"\n", 1)[1].rstrip(b"\x1a")
     result[:256] = label.ljust(256, b"\x1a")

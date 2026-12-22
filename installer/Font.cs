@@ -18,11 +18,11 @@ namespace ArcholosRu {
                 }
             }
         }
-        // Layout.bin holds the headings, blank slots for the original glyphs,
+        // Layout.bin holds blank slots for the original glyphs,
         // coordinates in both atlases and a BGRA palette per style.
         internal static void BuildFont(string layout,string classic,string destination) {
             var vdf=Member(classic,"FONT_High_Resolution_4_0_Cyrillic.vdf",1042919);
-            using (var r=new BinaryReader(new MemoryStream(Member(layout,"Layout.bin",5616333)))) {
+            using (var r=new BinaryReader(new MemoryStream(Member(layout,"Layout.bin",5639373)))) {
                 int paletteSize=r.ReadInt32(),count=r.ReadInt32();
                 byte[] colors=r.ReadBytes(paletteSize);
                 var spans=r.ReadBytes(count*40);

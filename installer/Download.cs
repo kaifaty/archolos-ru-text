@@ -8,9 +8,10 @@ using System.Threading;
 
 namespace ArcholosRu {
     internal static partial class Installer {
-        internal const string Release="https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.27571737/";
-        const string Cache="ARU-27571737-C-download";
-        const string Layout="Font-C.zip", Classic="GothicHR.zip";
+        const string CurrentRelease="https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.1.27583160/";
+        const string SpeechRelease="https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.27571737/";
+        const string Cache="ARU-27583160-A-download";
+        const string Layout="Font-A.zip", Classic="GothicHR.zip";
 
         static string Cached(string dir,string name) {
             string file=Path.Combine(dir,name+".part");
@@ -22,7 +23,7 @@ namespace ArcholosRu {
             if(start>=total) start=0;
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
             var req=(HttpWebRequest)WebRequest.Create(url);
-            req.UserAgent="Archolos-RU-Setup/2.0.27571737";
+            req.UserAgent="Archolos-RU-Setup/2.0.1.27583160";
             req.Timeout=30000;
             req.ReadWriteTimeout=45000;
             if(url==ClassicUrl) req.Referer="https://worldofplayers.ru/resources/158/download";
@@ -89,10 +90,10 @@ namespace ArcholosRu {
                 cancel.ThrowIfCancellationRequested();
                 int pct=(int)(done*75/all);
                 if(name==FontName) {
-                    progress(pct,"Шрифт C  ·  заголовки Wolgadeutsche и оригинал Gothic HR");
+                    progress(pct,"Шрифт A  ·  Gothic HR 4.0");
                     string output=Cached(dir,FontName);
                     if(Hash(output)!=Assets[name]) {
-                        var layout=Fetch(dir,Layout,Release+Layout,226551,"d7604637c9d84cfd943d9b365c9b01e1309fcac1620edad6ee0511ffa2d44086",delegate{},cancel);
+                        var layout=Fetch(dir,Layout,CurrentRelease+Layout,35623,"b8d386b27ee646680d1abd04804eb1084fddb303822270cc80662308d67f6eed",delegate{},cancel);
                         var classic=Fetch(dir,Classic,ClassicUrl,876394,"c28d09b96cc0a707960fe553e0bcfe692dc1be2a11f8d604b7a973a3084cafb9",delegate{},cancel);
                         if(File.Exists(output)) File.Delete(output);
                         BuildFont(layout,classic,output);
@@ -103,7 +104,8 @@ namespace ArcholosRu {
                     Action<long> tick=n=>progress((int)((done+n)*75/all),
                         "GitHub  ·  "+((done+n)/1000000)+" из "+(all/1000000)+" МБ\n"+name);
                     tick(0);
-                    Fetch(dir,name,Release+name,Lengths[name],Assets[name],tick,cancel);
+                    string release=name=="Archolos_RU_Text.mod" ? CurrentRelease : SpeechRelease;
+                    Fetch(dir,name,release+name,Lengths[name],Assets[name],tick,cancel);
                 }
                 done+=Lengths[name];
             }

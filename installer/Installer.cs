@@ -13,10 +13,10 @@ using Microsoft.Win32;
 
 namespace ArcholosRu {
     internal static partial class Installer {
-        internal const string Bundle = "Archolos-RU-Full-27571737-C.zip";
+        internal const string Bundle = "Archolos-RU-Full-27583160-A.zip";
         const string Manifest = "appmanifest_1467450.acf";
-        const string RestoreName = "Archolos-RU-restore-27571737-C";
-        const string Scripts = "3e58c02fda9dacabe4a54ab2b32048fbb6c8582d9b1fa77aff1e73d978ee305f";
+        const string RestoreName = "Archolos-RU-restore-27583160-A";
+        const string Scripts = "e02d67203345cc6cffa2b53859b4d15e80e296b6ca8e7b5560dbab1ef2b72626";
         internal const string Reactions = "Archolos_RU_VoXtream3_Reactions_27571737.vdf";
         internal static readonly Dictionary<string,string> Assets = new Dictionary<string,string> {
             { "Archolos_RU_Speech_1.vdf", "e40bcb4822f4b8ad20cad35de1cd93be300afc8113a863e9eb8b45bf99120360" },
@@ -25,8 +25,8 @@ namespace ArcholosRu {
             { "Archolos_RU_Speech_4.vdf", "be292d33fc43d62569e0f427b29f64d687ca49d11db212f393b63847b5f0a94d" },
             { "Archolos_RU_VoXtream3_Speech_27571737.vdf", "2a5eae24b11cea694185575dee362be641ba1dac7e85449823f63981e12429b1" },
             { "Archolos_RU_VoXtream3_Reactions_27571737.vdf", "c395ecd078e0c4d06e9c1c59965882de9644bb28001996f4a488150d67bd2c33" },
-            { "Archolos_RU_Text.mod", "269bda48d648280ec8509ca58afb073a2cd7ffd1be97e36cc3bf85bbffdcf450" },
-            { "Archolos_RU_Fonts.vdf", "e553df59b1e781c1497b4be27700b86bd5f218c506d511680ab2a566ca0db9ed" },
+            { "Archolos_RU_Text.mod", "7e46d9b1ca494199f71fac45dfd5fd35b30ac987b165e53364880113fc686918" },
+            { "Archolos_RU_Fonts.vdf", "a098334d199aa6b986d85e5cf4d22a068d4d54563e353fe57526aeea3f8733dc" },
         };
         static readonly string[] Settings = { "Gothic.ini", "SystemPack.ini" };
         static readonly Encoding ByteText = Encoding.GetEncoding(28591);
@@ -107,15 +107,17 @@ namespace ArcholosRu {
             Require(File.Exists(Path.Combine(game,"System","Gothic2.exe")),"В выбранной папке нет System\\Gothic2.exe.");
             CheckClosed();
             if (restoring) return; // A Steam update must not block removal.
+            Require(!Directory.Exists(Path.Combine(game,"Archolos-RU-restore-27571737-C")),
+                    "Сначала откатите предыдущую версию установщиком для сборки 27571737.");
             string acf = Path.GetFullPath(Path.Combine(game,"..","..",Manifest));
             Require(File.Exists(acf),"Выберите корневую папку Архолоса из библиотеки Steam.");
             string s = File.ReadAllText(acf);
-            Require(Value(s,"appid")=="1467450" && Value(s,"buildid")=="27571737" &&
+            Require(Value(s,"appid")=="1467450" && Value(s,"buildid")=="27583160" &&
                     Value(s,"StateFlags")=="4" && string.Equals(Value(s,"installdir"),new DirectoryInfo(game).Name,StringComparison.OrdinalIgnoreCase),
-                    "Нужна завершённая установка Архолоса из Steam, сборка 27571737.");
+                    "Нужна завершённая установка Архолоса из Steam, сборка 27583160.");
             var data = Path.Combine(game,"Data");
             Require(Hash(Path.Combine(data,"KM_ScriptsPL.mod"))==Scripts,
-                    "Нужны польские файлы сборки 27571737. Выберите польский язык в Steam и дождитесь загрузки.");
+                    "Нужны польские файлы сборки 27583160. Выберите польский язык в Steam и дождитесь загрузки.");
             for (int i=1;i<=6;i++) {
                 string speech=Path.Combine(data,"KM_Speech"+i+"PL.mod");
                 Require(File.Exists(speech) && new FileInfo(speech).Length>0, "В Steam не установлена полная польская озвучка. Отсутствует " + Path.GetFileName(speech));
@@ -188,7 +190,7 @@ namespace ArcholosRu {
             { "Archolos_RU_Speech_4.vdf", 487255356L },
             { "Archolos_RU_VoXtream3_Speech_27571737.vdf", 432640034L },
             { "Archolos_RU_VoXtream3_Reactions_27571737.vdf", 2637089L },
-            { "Archolos_RU_Text.mod", 48574409L },
+            { "Archolos_RU_Text.mod", 48575573L },
             { "Archolos_RU_Fonts.vdf", 5551309L },
         };
         static readonly string[] Known = Assets.Keys.Concat(Settings).ToArray();
@@ -198,7 +200,7 @@ namespace ArcholosRu {
         static void Extract(ZipArchive z, string name, string scratch) {
             var key=(name==Reactions ? "Optional/Data/" : "Data/") + name;
             var e=z.GetEntry(key);
-            Require(e!=null && e.Length==Lengths[name],"Проверьте архив сборки C. Неверный файл " + name);
+            Require(e!=null && e.Length==Lengths[name],"Проверьте архив сборки A. Неверный файл " + name);
             using (var src=e.Open())
             using (var dest=new FileStream(scratch, FileMode.CreateNew, FileAccess.Write, FileShare.None)) {
                 var buf=new byte[1024*256]; long left=e.Length;
@@ -210,7 +212,7 @@ namespace ArcholosRu {
                 Require(src.ReadByte()==-1,"Неверная длина файла " + name);
                 dest.Flush(true);
             }
-            Require(Hash(scratch)==Assets[name],"Не совпала контрольная сумма " + name + ". Нужен полный ZIP версии C.");
+            Require(Hash(scratch)==Assets[name],"Не совпала контрольная сумма " + name + ". Нужен полный ZIP версии A.");
         }
         static void Clean(string dir) {
             RealFolder(dir);
@@ -226,7 +228,7 @@ namespace ArcholosRu {
             Validate(root,false);
             Require(!Installed(root),"Сначала выполните откат предыдущей установки.");
             bool online=String.IsNullOrEmpty(zip);
-            Require(online || File.Exists(zip),"Выберите полный ZIP русификатора с вариантом C.");
+            Require(online || File.Exists(zip),"Выберите полный ZIP русификатора с вариантом A.");
             var names=Assets.Keys.Where(n=>n!=Reactions || reactions).Concat(Settings).ToArray();
             var staging=Path.Combine(root,"ARU-"+Guid.NewGuid().ToString("N").Substring(0,12));
             var plan=new List<string[]>();
