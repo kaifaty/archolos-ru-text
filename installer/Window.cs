@@ -8,7 +8,7 @@ using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
 [assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0 в Steam.")]
-[assembly: AssemblyVersion("2.0.1.11")]
+[assembly: AssemblyVersion("2.0.1.12")]
 
 namespace ArcholosRu {
     sealed class Window : Form {

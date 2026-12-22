@@ -17,6 +17,7 @@ namespace ArcholosRu {
         const string Manifest = "appmanifest_1467450.acf";
         const string RestoreName = "Archolos-RU-restore-27583160-A";
         const string LegacyRestore = "Archolos-RU-restore-27571737-C";
+        const string AstraTextHash = "b97a2d31b9ead44147af12ae897190ccbbe75122c3879349239f4ef8ff70129f";
         const string PreviousTextHash = "7e46d9b1ca494199f71fac45dfd5fd35b30ac987b165e53364880113fc686918";
         const string LegacyTextHash = "269bda48d648280ec8509ca58afb073a2cd7ffd1be97e36cc3bf85bbffdcf450";
         const string EnglishScripts = "fa66ed27a8a73be2b5ce6e43ad52ad9351c87046583d4665e102bf42d8151e42";
@@ -29,7 +30,7 @@ namespace ArcholosRu {
             { "Archolos_RU_Speech_4.vdf", "be292d33fc43d62569e0f427b29f64d687ca49d11db212f393b63847b5f0a94d" },
             { "Archolos_RU_VoXtream3_Speech_27571737.vdf", "2a5eae24b11cea694185575dee362be641ba1dac7e85449823f63981e12429b1" },
             { "Archolos_RU_VoXtream3_Reactions_27571737.vdf", "c395ecd078e0c4d06e9c1c59965882de9644bb28001996f4a488150d67bd2c33" },
-            { "Archolos_RU_Text.mod", "b97a2d31b9ead44147af12ae897190ccbbe75122c3879349239f4ef8ff70129f" },
+            { "Archolos_RU_Text.mod", "0ea8aff325c873bf60d2196db6d1878d2fb50783817c0f63e20eaa9c6cb756e1" },
             { FontName, "b76f78ce224c946bbe36f4ad8778f8ccb873179a743df0a2be06c384ee669dfb" },
         };
         static readonly string[] Settings = { "Gothic.ini", "SystemPack.ini" };
@@ -233,7 +234,7 @@ namespace ArcholosRu {
             { "Archolos_RU_Speech_4.vdf", 487255356L },
             { "Archolos_RU_VoXtream3_Speech_27571737.vdf", 432640034L },
             { "Archolos_RU_VoXtream3_Reactions_27571737.vdf", 2637089L },
-            { "Archolos_RU_Text.mod", 48575572L },
+            { "Archolos_RU_Text.mod", 48636738L },
             { FontName, 3017037L },
         };
         // Only these active Data archives can be moved out of the VDFS search path.
@@ -276,7 +277,7 @@ namespace ArcholosRu {
         static bool Released(string name,string hash) {
             return Assets[name]==hash ||
                    (name==FontName && PreviousFont(hash)) ||
-                   (name=="Archolos_RU_Text.mod" && (hash==LegacyTextHash || hash==PreviousTextHash));
+                   (name=="Archolos_RU_Text.mod" && (hash==LegacyTextHash || hash==PreviousTextHash || hash==AstraTextHash));
         }
         static string[][] ReadPlan(string backup) {
             RealFolder(backup);
