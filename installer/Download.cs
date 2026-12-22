@@ -97,7 +97,7 @@ namespace ArcholosRu {
                         var classic=Fetch(dir,Classic,ClassicUrl,876394,"c28d09b96cc0a707960fe553e0bcfe692dc1be2a11f8d604b7a973a3084cafb9",delegate{},cancel);
                         if(File.Exists(output)) File.Delete(output);
                         BuildFont(layout,classic,output);
-                        Require(Hash(output)==Assets[name],"Собранный шрифт отличается от варианта C.");
+                        Require(Hash(output)==Assets[name],"Собранный шрифт отличается от варианта A.");
                         File.Delete(layout);File.Delete(classic);
                     }
                 } else {
