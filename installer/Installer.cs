@@ -19,7 +19,8 @@ namespace ArcholosRu {
         const string LegacyRestore = "Archolos-RU-restore-27571737-C";
         const string PreviousTextHash = "7e46d9b1ca494199f71fac45dfd5fd35b30ac987b165e53364880113fc686918";
         const string LegacyTextHash = "269bda48d648280ec8509ca58afb073a2cd7ffd1be97e36cc3bf85bbffdcf450";
-        const string Scripts = "e02d67203345cc6cffa2b53859b4d15e80e296b6ca8e7b5560dbab1ef2b72626";
+        const string EnglishScripts = "fa66ed27a8a73be2b5ce6e43ad52ad9351c87046583d4665e102bf42d8151e42";
+        const string PolishScripts = "e02d67203345cc6cffa2b53859b4d15e80e296b6ca8e7b5560dbab1ef2b72626";
         internal const string Reactions = "Archolos_RU_VoXtream3_Reactions_27571737.vdf";
         internal static readonly Dictionary<string,string> Assets = new Dictionary<string,string> {
             { "Archolos_RU_Speech_1.vdf", "e40bcb4822f4b8ad20cad35de1cd93be300afc8113a863e9eb8b45bf99120360" },
@@ -106,7 +107,7 @@ namespace ArcholosRu {
                     "Нужна обычная папка без перенаправления. Проверьте путь " + dir);
         }
         static string Target(string game, string name) {
-            Require(Settings.Contains(name) || Assets.ContainsKey(name), "Неизвестный файл в списке восстановления.");
+            Require(Known.Contains(name), "Неизвестный файл в списке восстановления.");
             var path = Path.Combine(game, Settings.Contains(name) ? "System" : "Data", name);
             Require(!Directory.Exists(path) && (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint)==0),
                     "Путь занят папкой или ссылкой. Проверьте " + path);
@@ -131,17 +132,36 @@ namespace ArcholosRu {
                     (target=="" || target=="0" || target==build),
                     "Steam ещё не завершил установку или обновление «Архолоса». Дождитесь окончания загрузки и повторите попытку.");
             var data = Path.Combine(game,"Data");
-            string scripts=Path.Combine(data,"KM_ScriptsPL.mod");
-            const string polish="В Steam откройте «Архолос» → «Свойства» → «Общие» → «Язык». Выберите Polski (польский) и дождитесь загрузки.";
-            foreach (Match m in Regex.Matches(s,"(?im)^[ \\t]*\"language\"[ \\t]+\"([^\"]*)\""))
-                Require(string.Equals(m.Groups[1].Value,"polish",StringComparison.OrdinalIgnoreCase),polish);
-            Require(File.Exists(scripts),polish);
-            Require(Hash(scripts)==Scripts,
-                    "Сборка Steam " + build + ". Изменились скрипты KM_ScriptsPL.mod. Перед запуском игры откатите установленный перевод. " +
-                    "Проверьте файлы в Steam и найдите совместимый выпуск на GitHub.");
+            const string verify="Дождитесь загрузки и проверьте целостность файлов «Архолоса» в Steam.";
+            string pl=Path.Combine(data,"KM_ScriptsPL.mod"), en=Path.Combine(data,"KM_ScriptsEN.mod");
+            bool english=File.Exists(en), polish=File.Exists(pl);
+            Require(!(english && polish),"В Data одновременно английские и польские скрипты. " + verify);
+            bool russian=false;
+            foreach (Match m in Regex.Matches(s,"(?im)^[ \t]*\"language\"[ \t]+\"([^\"]*)\"")) {
+                string language=m.Groups[1].Value.ToLowerInvariant();
+                if (language=="russian") russian=true;
+                else Require((english && language=="english") || (polish && language=="polish"),
+                             "Язык в Steam не совпадает с файлами игры. " + verify);
+            }
+            // A non-empty Russian depot (e.g. a translation beta) is not a leftover.
+            var ruDepot=Regex.Match(s,@"""1467459""\s*\{([^}]*)\}");
+            Require(!ruDepot.Success || Regex.IsMatch(ruDepot.Groups[1].Value,@"""manifest""\s*""6845797264646423072"""),
+                    "Установлен отдельный русский пакет Steam. Дождитесь обновления до общедоступной версии 2.0.");
+            if (english || polish) {
+                string scripts=english ? en : pl;
+                Require(Hash(scripts)==(english ? EnglishScripts : PolishScripts),
+                        "Сборка Steam " + build + ". Изменились скрипты " + Path.GetFileName(scripts) + ". Перед запуском игры откатите установленный перевод. " +
+                        "Проверьте файлы в Steam и найдите совместимый выпуск на GitHub.");
+            } else {
+                // Steam can keep the Russian language setting with an empty language depot after 1.2.11.
+                Require(russian && build=="27583160" &&
+                        Regex.IsMatch(s,@"""1467451""\s*\{\s*""manifest""\s*""9090212941722485628""") &&
+                        Hash(Path.Combine(data,"KM_Scripts.mod"))=="16e5435bd9da4e4ec41143039d864373c71c32088c9dbea33427e8c0d4491f5d",
+                        "Не удалось подтвердить обновление «Архолоса» до версии 2.0. " + verify);
+            }
             for (int i=1;i<=6;i++) {
                 string speech=Path.Combine(data,"KM_Speech"+i+"PL.mod");
-                Require(File.Exists(speech) && new FileInfo(speech).Length>0, "Нет файла польской озвучки " + Path.GetFileName(speech) + ". " + polish);
+                Require(File.Exists(speech) && new FileInfo(speech).Length>0, "Нет файла польской озвучки " + Path.GetFileName(speech) + ". " + verify);
             }
             foreach (string name in Settings) Require(File.Exists(Target(game,name)),"Отсутствует System\\" + name + ". Запустите игру один раз и закройте её.");
             string vfs = File.ReadAllText(Path.Combine(game,"vdfs.cfg"));
@@ -150,7 +170,9 @@ namespace ArcholosRu {
                     "Нестандартный vdfs.cfg. В игре требуется загрузка Data\\*.VDF и Data\\*.MOD.");
             foreach (string p in Directory.GetFiles(data)) {
                 string file=Path.GetFileName(p);
-                if (Assets.Keys.Any(x=>String.Equals(x,file,StringComparison.OrdinalIgnoreCase))) continue;
+                if (Assets.Keys.Concat(LegacyFiles).Contains(file,StringComparer.OrdinalIgnoreCase)) continue;
+                Require(!Regex.IsMatch(file,@"(?i)^KM_Scripts(?!EN\.mod$|PL\.mod$).+\.(mod|vdf)$"),
+                        "Обнаружен другой архив скриптов в Data: " + file);
                 Require(!Regex.IsMatch(file,@"(?i)^(Archolos_RU_|Archolos_Cyrillic_Fonts|KM_Speech\d*RU|FONT_High_Resolution|Fonts_Russian).*\.(mod|vdf)$"),
                         "Обнаружена другая русификация. Сначала переместите этот файл из Data в отдельную папку: " + file);
             }
@@ -214,7 +236,13 @@ namespace ArcholosRu {
             { "Archolos_RU_Text.mod", 48575572L },
             { FontName, 3017037L },
         };
-        static readonly string[] Known = Assets.Keys.Concat(Settings).ToArray();
+        // Only these active Data archives can be moved out of the VDFS search path.
+        static readonly string[] LegacyFiles = {
+            "KM_ScriptsRU.mod", "KM_LocalizationRU.mod", "KM_FontsRU.mod", "KM_SoundRU.mod",
+            "KM_Speech1RU.mod", "KM_Speech2RU.mod", "KM_Speech3RU.mod", "KM_Speech4RU.mod",
+            "KM_Speech5RU.mod", "KM_Speech6RU.mod"
+        };
+        static readonly string[] Known = Assets.Keys.Concat(Settings).Concat(LegacyFiles).ToArray();
         internal static bool Installed(string root) { return Directory.Exists(Backup(root)); }
 
         // Only predefined package members are eligible. ZIP paths are never used as disk paths.
@@ -237,7 +265,7 @@ namespace ArcholosRu {
         }
         static void Clean(string dir) {
             RealFolder(dir);
-            foreach (var name in Known)
+            foreach (var name in Assets.Keys.Concat(Settings))
                 foreach (string ext in new[]{".new",".old",".undo"}) {
                     string p=Path.Combine(dir,name+ext);
                     if (File.Exists(p)) File.Delete(p);
@@ -255,8 +283,12 @@ namespace ArcholosRu {
             var plan=File.ReadAllLines(Path.Combine(backup,"plan.txt"),Encoding.UTF8).Select(l=>l.Split('\t')).ToArray();
             Require(plan.Length>0 && plan.Length<=Known.Length && plan.All(a=>a.Length==3 && Known.Contains(a[0])) &&
                     plan.Select(a=>a[0]).Distinct().Count()==plan.Length, "Повреждён список восстановления.");
+            foreach (string name in LegacyFiles)
+                Require(!File.Exists(Path.Combine(backup,name+".old")) || plan.Any(row=>row[0]==name),
+                        "В резервной папке есть незарегистрированный файл " + name + ". Сохраните его отдельно.");
             foreach(var row in plan)
-                Require(Settings.Contains(row[0]) ? row[1]!="-" : Released(row[0],row[2]),
+                Require(LegacyFiles.Contains(row[0]) ? row[2]=="-" && Regex.IsMatch(row[1],@"\A[0-9a-f]{64}\z") :
+                        Settings.Contains(row[0]) ? row[1]!="-" : Released(row[0],row[2]),
                         "Неизвестный файл в резервной копии.");
             return plan;
         }
@@ -284,7 +316,8 @@ namespace ArcholosRu {
                     var item=plan[done]; string name=item[0], dest=Target(root,name), src=Path.Combine(source,name+".new");
                     progress(82+done*17/plan.Count,"Установка  ·  " + name);
                     Require(Hash(dest)==item[1],"Во время установки изменился " + name);
-                    if (item[1]=="-") File.Move(src,dest);
+                    if (item[2]=="-") File.Move(dest,Path.Combine(backup,name+".old"));
+                    else if (item[1]=="-") File.Move(src,dest);
                     else File.Replace(src,dest,Path.Combine(source,name+".old"));
                 }
                 if (update) File.Replace(Path.Combine(staging,"plan.txt"),Path.Combine(backup,"plan.txt"),null);
@@ -295,7 +328,8 @@ namespace ArcholosRu {
                         var item=plan[--done];
                         string dest=Target(root,item[0]);
                         Require(Hash(dest)==item[2],"Во время обновления изменился " + item[0]);
-                        if (item[1]=="-") File.Delete(dest);
+                        if (item[2]=="-") File.Move(Path.Combine(backup,item[0]+".old"),dest);
+                        else if (item[1]=="-") File.Delete(dest);
                         else File.Replace(Path.Combine(staging,item[0]+".old"),dest,null);
                     }
                 } catch(Exception undoError) {
@@ -332,7 +366,19 @@ namespace ArcholosRu {
                             "После установки изменился " + name + ". Для обновления переместите этот файл из Data в отдельную папку.");
                 plan.Add(new[]{name,before,asset.Value});
             }
-            if (update && plan.Count==0) return "Все файлы русификатора актуальны. Загрузка не нужна.";
+            var legacy=new List<string[]>();
+            foreach(string name in LegacyFiles) {
+                cancel.ThrowIfCancellationRequested();
+                string path=Target(root,name);
+                if (!File.Exists(path)) continue;
+                Require(!File.Exists(Path.Combine(backup,name+".old")) && (!update || !previous.Any(a=>a[0]==name)),
+                        "Старая копия уже сохранена. Переместите повторно появившийся файл из Data и повторите установку: " + name);
+                progress(0,"Проверка старой русской версии  ·  " + name);
+                string before=Hash(path);
+                Require(before!="-","Во время проверки исчез " + name);
+                legacy.Add(new[]{name,before,"-"});
+            }
+            if (update && plan.Count==0 && legacy.Count==0) return "Все файлы русификатора актуальны. Загрузка не нужна.";
             Require(online || File.Exists(zip),"Выберите полный ZIP русификатора с шрифтом Train Studio.");
             var staging=Path.Combine(root,"ARU-"+Guid.NewGuid().ToString("N").Substring(0,12));
             Require(Path.Combine(backup,Reactions+".undo").Length<260,"Слишком длинный путь к игре для Windows. Выберите более короткий путь к библиотеке Steam.");
@@ -341,7 +387,7 @@ namespace ArcholosRu {
             Directory.CreateDirectory(staging);
             bool applied=false;
             try {
-                using (var archive=online ? null : ZipFile.OpenRead(zip)) {
+                using (var archive=online || plan.Count==0 ? null : ZipFile.OpenRead(zip)) {
                     long free=new DriveInfo(Path.GetPathRoot(root)).AvailableFreeSpace;
                     for (int i=0;i<plan.Count;i++) {
                         string name=plan[i][0], scratch=Path.Combine(staging,name+".new");
@@ -372,6 +418,8 @@ namespace ArcholosRu {
                         plan.Add(new[]{name,before,Hash(scratch)});
                     }
                 }
+                // Move originals only after all replacement files have been verified.
+                plan.InsertRange(0,legacy);
                 if (plan.Count==0) return "Все выбранные файлы и настройки уже на месте.";
                 Validate(root,false);
                 CheckClosed(root);
@@ -382,6 +430,8 @@ namespace ArcholosRu {
                 // Leave the prior files for recovery if rolling back an update failed.
                 if (Directory.Exists(staging) && (applied || !Directory.EnumerateFiles(staging,"*.old").Any())) Clean(staging);
             }
+            if (legacy.Count>0) return "Русификатор установлен. Файлы прежней русской версии сохранены в папке " +
+                Path.GetFileName(backup) + ". Вернуть их можно кнопкой «Откатить установку».";
             return update ? "Обновление завершено. Настройки игры и исходная резервная копия сохранены." :
                 "Готово. Запускайте «Архолос» через Steam. Для отката сохраните программу.";
         }
@@ -401,6 +451,15 @@ namespace ArcholosRu {
                 string file=Target(root,name), old=Path.Combine(backup,name+".old");
                 bool ini=Settings.Contains(name);
                 progress(i*70/plan.Length,"Проверка  ·  " + name);
+                if (LegacyFiles.Contains(name)) {
+                    string present=Hash(file);
+                    if (present==before && !File.Exists(old)) continue; // Not moved or already restored.
+                    Require(present=="-","В Data появился файл " + name + ". Переместите его перед откатом.");
+                    Require(Hash(old)==before,"Проверьте резервную копию " + name);
+                    Require((File.GetAttributes(old) & FileAttributes.ReparsePoint)==0,"Проверьте резервную копию " + name);
+                    work.Add(delegate { File.Move(old,file); });
+                    continue;
+                }
                 if (File.Exists(Path.Combine(backup,name+".new"))) continue; // Swap did not start.
                 string current=Hash(file);
                 if (current==before) continue;
@@ -436,7 +495,9 @@ namespace ArcholosRu {
                 work[i]();
             }
             Clean(backup);
-            return "Изменения установщика отменены. Можно запускать игру.";
+            return plan.Any(a=>LegacyFiles.Contains(a[0])) ?
+                "Установка отменена. Архивы прежней русской версии возвращены в Data. Версия игры в Steam не изменилась." :
+                "Изменения установщика отменены. Можно запускать игру.";
         }
     }
 }

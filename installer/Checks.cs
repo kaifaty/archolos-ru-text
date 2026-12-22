@@ -35,14 +35,17 @@ class Checks {
         string sys=Path.Combine(gameDir,"SystemPack.ini"),ini=Path.Combine(gameDir,"Gothic.ini");
         string manifest=Path.Combine(apps,"appmanifest_1467450.acf");
         string font=Path.Combine(data,"Archolos_RU_Fonts.vdf");
-        string scripts=Path.Combine(data,"KM_ScriptsPL.mod");
+        bool english=File.Exists(Path.Combine(live,"Data","KM_ScriptsEN.mod"));
+        string language=english ? "english" : "polish";
+        string scriptName=english ? "KM_ScriptsEN.mod" : "KM_ScriptsPL.mod";
+        string scripts=Path.Combine(data,scriptName);
         string save=Path.Combine(root,"saves_thechroniclesofmyrtana_motd","savegame1","world.sav");
         Directory.CreateDirectory(gameDir); Directory.CreateDirectory(data);
         Directory.CreateDirectory(Path.GetDirectoryName(save));
         File.WriteAllText(save,"test save");
         File.WriteAllText(Path.Combine(gameDir,"Gothic2.exe"),"empty game marker");
         for (int i=1;i<=6;i++) File.WriteAllText(Path.Combine(data,"KM_Speech"+i+"PL.mod"),"original speech marker");
-        File.Copy(Path.Combine(live,"Data","KM_ScriptsPL.mod"),scripts);
+        File.Copy(Path.Combine(live,"Data",scriptName),scripts);
         File.Copy(Path.Combine(live,"vdfs.cfg"),Path.Combine(root,"vdfs.cfg"));
         File.WriteAllText(font,"previous font");
         File.WriteAllText(manifest,"\"appid\" \"1467450\"\r\n\"installdir\" \"TheChroniclesOfMyrtana\"\r\n\"StateFlags\" \"4\"\r\n\"buildid\" \"27583160\"\r\n");
@@ -50,7 +53,7 @@ class Checks {
         Directory.CreateDirectory(Path.Combine(steam,"steamapps"));
         File.WriteAllText(Path.Combine(steam,"steamapps","libraryfolders.vdf"),"\"libraryfolders\"\r\n{\r\n\t\"path\" \""+Path.GetDirectoryName(apps).Replace(@"\",@"\\")+"\"\r\n}\r\n");
         Check(Installer.Locate(steam)==root,"Cyrillic library path");
-        string s=Regex.Replace(Quiet(Path.Combine(live,"System","SystemPack.ini")),@"(?im)^Language[ \t]*=[ \t]*\w+","Language = POL");
+        string s=Regex.Replace(Quiet(Path.Combine(live,"System","SystemPack.ini")),@"(?im)^Language[ \t]*=[ \t]*\w+",english ? "Language = ENG" : "Language = POL");
         string g=Regex.Replace(Quiet(Path.Combine(live,"System","Gothic.ini")),@"(?im)^(subTitles|subTitlesPlayer|subTitlesNoise|soundEnabled|speechVolume)=[\d.]+","$1=0");
         var bytes=Encoding.GetEncoding(28591);
         File.WriteAllText(sys,s,bytes); File.WriteAllText(ini,g,bytes);
@@ -80,20 +83,27 @@ class Checks {
         } catch(InvalidDataException){}
         Check(Quiet(setup)=="old","Invalid update changed setup");
         Console.WriteLine("PASS self-update metadata, release channel and damaged download");
-        string patch=correct.Replace("27583160","27583161") + "\"language\" \"polish\"\r\n";
+        string patch=correct.Replace("27583160","27583161") + "\"language\" \""+language+"\"\r\n";
+        string otherLanguage=english ? "polish" : "english";
+        string mismatch=patch.Replace(language,otherLanguage);
         File.WriteAllText(manifest,patch);
         Installer.Validate(root,false);
         foreach (var invalid in new[]{patch.Replace("1467450","1467451"),patch.Replace("\"4\"","\"6\""),
-                patch+"\"TargetBuildID\" \"27583162\"\r\n",patch+"\"language\" \"english\"\r\n"}) {
+                patch+"\"TargetBuildID\" \"27583162\"\r\n",mismatch,patch+"\"language\" \""+otherLanguage+"\"\r\n"}) {
             File.WriteAllText(manifest,invalid);
             try { Installer.Validate(root,false); throw new Exception("Invalid Steam installation accepted"); }
             catch(InvalidDataException){}
         }
         File.WriteAllText(manifest,correct);
+        string otherScript=Path.Combine(data,english ? "KM_ScriptsPL.mod" : "KM_ScriptsEN.mod");
+        File.WriteAllText(otherScript,"other language");
+        try { Installer.Validate(root,false); throw new Exception("Mixed language archives accepted"); }
+        catch(InvalidDataException){}
+        File.Move(otherScript,Path.Combine(scratch,"other.mod"));
         File.AppendAllText(scripts,"new Steam scripts");
         try { Installer.Install(root,zip,true,delegate {}); throw new Exception("Changed scripts accepted"); }
-        catch(InvalidDataException ex){ Check(ex.Message.Contains("KM_ScriptsPL.mod"),"Wrong error"); }
-        File.Copy(Path.Combine(live,"Data","KM_ScriptsPL.mod"),scripts,true);
+        catch(InvalidDataException ex){ Check(ex.Message.Contains(scriptName),"Wrong error"); }
+        File.Copy(Path.Combine(live,"Data",scriptName),scripts,true);
         File.WriteAllText(manifest,patch);
         assertClean();
         string bad=Path.Combine(scratch,"invalid.zip");
@@ -118,6 +128,14 @@ class Checks {
             Check(original.All(p=>Sum(p.Key)==p.Value),"Files changed on cancellation");
             Console.WriteLine("PASS cancellation before deployment. Resuming download.");
         }
+        string russian=correct+"\"language\" \"russian\"\r\n";
+        File.WriteAllText(manifest,russian);
+        Installer.Validate(root,false);
+        File.WriteAllText(manifest,russian+"\"1467459\" { \"manifest\" \"3746995019238733048\" }\r\n");
+        try {Installer.Validate(root,false); throw new Exception("Active Russian depot accepted");} catch(InvalidDataException){}
+        File.WriteAllText(manifest,russian);
+        string oldVoice=Path.Combine(data,"KM_Speech1RU.mod");
+        File.WriteAllText(oldVoice,"old Russian speech"); original.Add(oldVoice,Sum(oldVoice));
         int last=-5;
         Installer.Install(root,zip,true,delegate(int i,string msg) {
             if(i>=last+5) {last=i;Console.WriteLine(i+"% "+msg.Replace("\n"," "));}
@@ -127,8 +145,20 @@ class Checks {
         Check(Quiet(sys).Contains("Language = RUS"),"Language");
         foreach (var value in new[]{"subTitles=1","subTitlesPlayer=1","subTitlesNoise=1","soundEnabled=1","speechVolume=0.500"}) Check(Quiet(ini).Contains(value),"Missing "+value);
         Check(Sum(save)==original[save] && Sum(scripts)==original[scripts],"Other files changed");
-        Console.WriteLine("PASS 8 payloads match SHA-256, settings enabled, saves and PL scripts unchanged");
+        Console.WriteLine("PASS 8 payloads match SHA-256, settings enabled, saves and "+language+" scripts unchanged");
         string journal=Path.Combine(Installer.Backup(root),"plan.txt");
+        string archived=Path.Combine(Installer.Backup(root),Path.GetFileName(oldVoice)+".old");
+        Check(!File.Exists(oldVoice) && Sum(archived)==original[oldVoice],"Missing migration backup");
+        File.WriteAllText(oldVoice,"user archive");
+        try {Installer.Restore(root,delegate{}); throw new Exception("New archive overwritten");} catch(InvalidDataException){}
+        Check(Quiet(oldVoice)=="user archive" && Sum(archived)==original[oldVoice] && File.Exists(font),"Partial restore");
+        File.Move(oldVoice,Path.Combine(scratch,"user archive"));
+        Console.WriteLine("PASS Russian Steam setting with fallback scripts, legacy backup and restore conflict");
+        string sound=Path.Combine(data,"KM_SoundRU.mod");
+        File.WriteAllText(sound,"legacy sound"); original.Add(sound,Sum(sound));
+        Installer.Install(root,null,true,delegate{});
+        Check(!File.Exists(sound) && Sum(Path.Combine(Installer.Backup(root),"KM_SoundRU.mod.old"))==original[sound],
+              "Migration during update failed");
         string initial=Sum(journal), originalFont=Sum(Path.Combine(Installer.Backup(root),Path.GetFileName(font)+".old"));
         string voice=Path.Combine(data,"Archolos_RU_Speech_1.vdf");
         var stamp=File.GetLastWriteTimeUtc(voice);
@@ -233,19 +263,29 @@ class Checks {
         try { Installer.Restore(root,delegate{}); throw new Exception("Modified file deleted"); } catch(InvalidDataException){}
         Check(File.Exists(protectedPath) && Installer.Installed(root),"Edit lost");
         File.Move(protectedPath,Path.Combine(scratch,"user-edited.mod"));
-        File.WriteAllText(manifest,patch.Replace("polish","english"));
+        File.WriteAllText(manifest,mismatch);
         Installer.Restore(root,delegate{});
         Check(Quiet(ini)==g+"\r\n;kept-after-game-launch\r\n","Config merge");
         File.WriteAllText(ini,g,bytes); File.WriteAllText(manifest,correct); assertClean();
         Console.WriteLine("PASS restore after Steam update, previous font and config restored, user edits preserved");
         if(zip==null) { Console.WriteLine("Online checks passed.");return; }
+        string common=Path.Combine(data,"KM_Scripts.mod");
+        File.Copy(Path.Combine(live,"Data","KM_Scripts.mod"),common);
+        original.Add(common,Sum(common));
+        File.Move(scripts,Path.Combine(scratch,scriptName)); original.Remove(scripts);
+        File.WriteAllText(manifest,russian);
+        try { Installer.Validate(root,false); throw new Exception("Unknown Russian base accepted"); }
+        catch(InvalidDataException){}
+        File.WriteAllText(manifest,russian+"\"1467451\" { \"manifest\" \"9090212941722485628\" }\r\n");
+        Installer.Validate(root,false);
         bool fault=false;
         try {
             Installer.Install(root,zip,false,delegate(int i,string msg){
-                if(i>=96) { Check(!File.Exists(Path.Combine(data,Installer.Reactions)),"Unwanted reactions"); fault=true; throw new IOException("test interruption"); }
+                if(i>=95) { Check(!File.Exists(Path.Combine(data,Installer.Reactions)),"Unwanted reactions"); fault=true; throw new IOException("test interruption"); }
             });
         } catch(IOException) { if(!fault) throw; }
         Check(fault,"Fault test not triggered");assertClean();
+        Check(!File.Exists(scripts) && Sum(oldVoice)==original[oldVoice],"Legacy restore failed");
         Console.WriteLine("PASS automatic rollback after partial installation, reactions deselected");
         Console.WriteLine("All checks passed.");
     }

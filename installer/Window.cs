@@ -7,8 +7,8 @@ using System.Threading.Tasks;
 using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
-[assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для польской версии Steam.")]
-[assembly: AssemblyVersion("2.0.1.9")]
+[assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0 в Steam.")]
+[assembly: AssemblyVersion("2.0.1.11")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
@@ -103,7 +103,7 @@ namespace ArcholosRu {
                 plugins[i].SetBounds(0,218+i*26,585,25);
                 fields.Controls.Add(plugins[i]);
             }
-            Note(fields,"Оставьте в Steam польский язык (Polski). Русские меню, субтитры и речь включаются в игре. Для перевода нужно до 2,56 ГБ, для DX11 ещё 60 МБ.",0,203+extraHeight,582,51,Font,Ink);
+            Note(fields,"Менять язык в Steam не нужно. Старые русские архивы 1.2.11 сохранятся для отката. Нужно до 2,56 ГБ, для DX11 ещё 60 МБ.",0,203+extraHeight,582,51,Font,Ink);
             bar.SetBounds(32,362+extraHeight,586,8); Controls.Add(bar);
             status.SetBounds(30,380+extraHeight,589,57); status.UseMnemonic=false; Controls.Add(status);
             action.SetBounds(32,448+extraHeight,586,47); action.Font=new Font(Font,FontStyle.Bold);
@@ -210,7 +210,7 @@ namespace ArcholosRu {
         void UpdateStatus() {
             status.Text=game.TextLength>0 && Installer.Installed(game.Text) ? "Закройте игру. Загрузятся только изменившиеся или недостающие файлы. Настройки и резервная копия сохранятся." :
                 game.TextLength==0 ? "Укажите папку Архолоса в библиотеке Steam." :
-                bundle.Text==Online ? "Закройте игру. Файлы со шрифтом Train Studio загрузятся с GitHub. Через «Обзор…» можно выбрать локальный ZIP." :
+                bundle.Text==Online ? "Закройте игру. Текст, шрифты и озвучка загрузятся с GitHub. Через «Обзор…» можно выбрать локальный ZIP." :
                 "Закройте игру. Файлы ZIP будут проверены перед установкой. Прежние версии сохранятся для отката.";
         }
         void Report(int percent,string message) {
