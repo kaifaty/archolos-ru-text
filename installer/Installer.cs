@@ -122,7 +122,7 @@ namespace ArcholosRu {
         }
         static string Target(string game, string name) {
             Require(Known.Contains(name), "Неизвестный файл в списке восстановления.");
-            var path = Path.Combine(game, Settings.Contains(name) ? "System" : "Data", name);
+            var path = Path.Combine(game, Settings.Contains(name) || name==KeyPatch ? "System" : "Data", name);
             Require(!Directory.Exists(path) && (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint)==0),
                     "Путь занят папкой или ссылкой. Проверьте " + path);
             return path;
@@ -296,7 +296,7 @@ namespace ArcholosRu {
             "KM_Speech1RU.mod", "KM_Speech2RU.mod", "KM_Speech3RU.mod", "KM_Speech4RU.mod",
             "KM_Speech5RU.mod", "KM_Speech6RU.mod"
         };
-        static readonly string[] Known = Assets.Keys.Concat(Settings).Concat(LegacyFiles).ToArray();
+        static readonly string[] Known = Assets.Keys.Concat(Settings).Concat(new[]{KeyPatch}).Concat(LegacyFiles).ToArray();
         internal static bool Installed(string root) { return Directory.Exists(Backup(root)); }
 
         // Only predefined package members are eligible. ZIP paths are never used as disk paths.
@@ -319,7 +319,7 @@ namespace ArcholosRu {
         }
         static void Clean(string dir) {
             RealFolder(dir);
-            foreach (var name in Assets.Keys.Concat(Settings))
+            foreach (var name in Assets.Keys.Concat(Settings).Concat(new[]{KeyPatch}))
                 foreach (string ext in new[]{".new",".old",".undo"}) {
                     string p=Path.Combine(dir,name+ext);
                     if (File.Exists(p)) File.Delete(p);
@@ -328,9 +328,10 @@ namespace ArcholosRu {
             Directory.Delete(dir,false);
         }
         static bool Released(string name,string hash) {
+            if(name==KeyPatch) return hash==KeyPatchHash;
             return Assets[name]==hash ||
                    (name==FontName && (hash==CompactFont || PreviousFont(hash))) ||
-                   (name=="Archolos_RU_Text.mod" && (hash==WideMenu || hash==PreviewMenu || hash==LegacyTextHash || hash==PreviousTextHash || hash==AstraTextHash));
+                   (name=="Archolos_RU_Text.mod" && (hash==WideMenu || hash==PreviousMenu || hash==PreviewMenu || hash==LegacyTextHash || hash==PreviousTextHash || hash==AstraTextHash));
         }
         // An explicit rollback must survive updates, missing files and language switches.
         static string[] AssetRow(string name,string before,string after,bool original) {
@@ -380,6 +381,8 @@ namespace ArcholosRu {
             return path;
         }
         static void Apply(string root,string staging,string backup,List<string[]> plan,string[][] previous,Dictionary<string,string> switches,Action<int,string> progress,CancellationToken cancel) {
+            var menu=plan.FirstOrDefault(a=>a[0]==TextArchive);
+            if(menu!=null) StageKeyLabels(root,staging,previous,plan,switches,menu[2]==WideMenu);
             // Keep the first installation's originals. Only this update's replacements go into staging.
             bool update=previous!=null;
             var journal=update ? previous.ToList() : plan;
@@ -430,7 +433,7 @@ namespace ArcholosRu {
                     if(item[1]!="-" || item[2]=="-" || switches.ContainsKey(name) || (name!=FontName && name!=TextArchive)) continue;
                     string parked=Disabled(backup,name);
                     if(!File.Exists(parked)) continue;
-                    Require(Hash(parked)==Assets[name],"Изменён отключённый архив " + name);
+                    Require(Hash(parked)==Assets[name] || (name==TextArchive && Hash(parked)==PreviousMenu),"Изменён отключённый архив " + name);
                     File.Move(parked,Path.Combine(staging,name+".old"));
                     upgraded.Add(name);
                 }
@@ -504,9 +507,9 @@ namespace ArcholosRu {
                     Require(prior!=null && prior[2]=="-" && before=="-","Найдены две копии архива " + name + ". Проверьте папку игры.");
                     if(!wanted) continue;
                     string stored=Hash(inactive);
-                    Require(stored==asset.Value || (name==TextArchive && stored==WideMenu) || (name==FontName && stored==CompactFont),"Изменён отключённый архив " + name + ". Сохраните его отдельно.");
+                    Require(stored==asset.Value || (name==TextArchive && (stored==WideMenu || stored==PreviousMenu)) || (name==FontName && stored==CompactFont),"Изменён отключённый архив " + name + ". Сохраните его отдельно.");
                     if(stored!=expected) {
-                        Require(stored==asset.Value,"Изменён отключённый архив " + name);
+                        Require(stored==asset.Value || (name==TextArchive && stored==PreviousMenu),"Изменён отключённый архив " + name);
                         local.Add(AssetRow(name,"-",expected,false));
                         continue;
                     }
@@ -533,7 +536,7 @@ namespace ArcholosRu {
                     Require(previous.Any(a=>a[0]==name && a[2]==before),
                             "После установки изменился " + name + ". Для обновления переместите этот файл из Data в отдельную папку.");
                 var row=AssetRow(name,before,expected,original);
-                if(before==asset.Value && (name==TextArchive || name==FontName)) local.Add(row);
+                if((before==asset.Value && (name==TextArchive || name==FontName)) || (name==TextArchive && before==PreviousMenu)) local.Add(row);
                 else plan.Add(row);
             }
             var legacy=new List<string[]>();
@@ -641,7 +644,7 @@ namespace ArcholosRu {
                     string inactive=Disabled(backup,name);
                     if(File.Exists(inactive)) {
                         string stored=Hash(inactive);
-                        Require(after=="-" && (stored==Assets[name] || (name==TextArchive && stored==WideMenu) || (name==FontName && stored==CompactFont)),"Изменён отключённый архив " + name + ". Сохраните его отдельно.");
+                        Require(after=="-" && (stored==Assets[name] || (name==TextArchive && (stored==WideMenu || stored==PreviousMenu)) || (name==FontName && stored==CompactFont)),"Изменён отключённый архив " + name + ". Сохраните его отдельно.");
                         work.Add(delegate { File.Delete(inactive); });
                     }
                 }
@@ -658,7 +661,7 @@ namespace ArcholosRu {
                 string current=Hash(file);
                 if (current==before) continue;
                 if (before!="-") Require(Hash(old)==before,"Проверьте резервную копию " + name);
-                Require(ini || current==after || current=="-" || current==Assets[name],
+                Require(ini || current==after || current=="-" || (name!=KeyPatch && current==Assets[name]),
                         "После установки изменился " + name + ". Переместите этот файл из Data и повторите откат.");
                 work.Add(delegate {
                     Require(Hash(file)==current,"Во время отката изменился " + name);
