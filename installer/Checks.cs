@@ -181,7 +181,7 @@ class Checks {
                   !File.Exists(Path.Combine(data,"Archolos_RU_Text.mod")),"Font-only install touched game files");
             Installer.Install(root,zip,false,delegate{},fontOnlyCompact:false);
             Check(Sum(font)==Installer.Assets[Path.GetFileName(font)],"Regular font not restored");
-            Installer.Install(root,zip,false,delegate{},russianVoice:false);
+            Installer.Install(root,zip,false,delegate{},voice:VoiceMode.Polish);
             Check(Sum(font)==Installer.Assets[Path.GetFileName(font)] && Quiet(sys).Contains("Language = RUS") && Quiet(ini).Contains("subTitles=1"),"Settings after font-only install");
             Installer.Restore(root,delegate{});
             assertClean();
@@ -234,13 +234,14 @@ class Checks {
         Check(Sum(journal)==initial && File.Exists(Path.Combine(data,Installer.Reactions)),"Unnecessary reinstall");
         string reactions=Path.Combine(data,Installer.Reactions);
         string inactive=Path.Combine(Installer.Backup(root),Installer.Reactions+".off");
-        bool textOn,voiceOn,extraOn;
+        bool textOn,extraOn;
+        VoiceMode voiceOn;
         Action<int,string> onlyReactions=delegate(int pct,string msg){
             Check(pct==0 || (pct>=82 && msg.Contains(Installer.Reactions)),"Unexpected download or unrelated change");
         };
         Installer.Install(root,null,false,onlyReactions);
         Installer.ReadLanguages(root,out textOn,out voiceOn,out extraOn);
-        Check(textOn && voiceOn && !extraOn && !File.Exists(reactions) && Sum(inactive)==Installer.Assets[Installer.Reactions],"Reactions still active");
+        Check(textOn && voiceOn==VoiceMode.Russian && !extraOn && !File.Exists(reactions) && Sum(inactive)==Installer.Assets[Installer.Reactions],"Reactions still active");
         Installer.Install(root,null,extraOn,delegate(int pct,string msg){Check(pct==0,"Disabled reactions reinstalled");});
         Installer.Install(root,null,true,onlyReactions);
         Installer.ReadLanguages(root,out textOn,out voiceOn,out extraOn);
@@ -481,7 +482,7 @@ class Checks {
         Console.WriteLine("PASS 60, 90, 120 and uncapped, settings-only updates");
         string protectedPath=Path.Combine(data,"Archolos_RU_Text.mod");
         Installer.ReadLanguages(root,out textOn,out voiceOn,out extraOn);
-        Check(textOn && voiceOn && extraOn,"Previous full install not recognized");
+        Check(textOn && voiceOn==VoiceMode.Russian && extraOn,"Previous full install not recognized");
         if(zip!=null) {
             Installer.Install(root,zip,false,delegate{},fontOnlyCompact:true);
             Check(Installer.FontStatus(root).Contains("компактный") && File.Exists(reactions) &&
@@ -503,17 +504,27 @@ class Checks {
         try {
             Installer.Install(root,null,false,delegate(int i,string msg){
                 if(i>82){switchFault=true; throw new IOException("switch failure");}
-            },fps:"0",russianVoice:false);
+            },fps:"0",voice:VoiceMode.Polish);
         } catch(IOException) { if(!switchFault) throw; }
         Check(switchFault && File.Exists(voice) && File.Exists(reactions) && Sum(journal)==beforeSwitch,"Failed switch rollback");
-        Installer.Install(root,null,false,delegate{},fps:"0",russianVoice:false);
+        Installer.Install(root,null,true,delegate{},fps:"0",voice:VoiceMode.Hybrid);
         Installer.ReadLanguages(root,out textOn,out voiceOn,out extraOn);
-        Check(textOn && !voiceOn && !extraOn && File.Exists(font) && File.Exists(protectedPath),"Text-only selection");
+        Check(textOn && voiceOn==VoiceMode.Hybrid && !extraOn && !File.Exists(reactions) &&
+              !File.Exists(Path.Combine(data,Installer.SyntheticSpeech)) &&
+              Directory.GetFiles(data,"Archolos_RU_Speech_*.vdf").Length==4,"Hybrid speech selection");
+        Installer.Install(root,null,false,delegate(int pct,string msg){Check(pct==0,"Hybrid mode changed on update");},fps:"0",voice:voiceOn);
+        Installer.Install(root,null,false,delegate{},fps:"0",voice:VoiceMode.Polish);
+        Installer.ReadLanguages(root,out textOn,out voiceOn,out extraOn);
+        Check(textOn && voiceOn==VoiceMode.Polish && !extraOn && File.Exists(font) && File.Exists(protectedPath),"Text-only selection");
         Check(Installer.Assets.Keys.Where(n=>n.EndsWith(".vdf") && n!=Path.GetFileName(font)).All(n=>!File.Exists(Path.Combine(data,n))),"Russian speech still active");
-        Installer.Install(root,null,false,delegate{},fps:"0",russianText:false,russianVoice:false);
+        Installer.Install(root,null,false,delegate{},fps:"0",russianText:false,voice:VoiceMode.Polish);
         Check(!File.Exists(font) && !File.Exists(protectedPath) && Quiet(sys).Contains(english ? "Language = ENG" : "Language = POL"),"Original text not restored");
+        Installer.Install(root,null,false,delegate{},fps:"0",russianText:false,voice:VoiceMode.Hybrid);
+        Check(File.Exists(voice) && !File.Exists(Path.Combine(data,Installer.SyntheticSpeech)) &&
+              !File.Exists(protectedPath),"Hybrid speech with original text");
+        Console.WriteLine("PASS hybrid voice, persisted selection and original text");
         Installer.Install(root,null,true,delegate{},fps:"0",russianText:false);
-        Check(File.Exists(voice) && File.Exists(reactions) && !File.Exists(protectedPath),"Standalone Russian speech");
+        Check(File.Exists(Path.Combine(data,Installer.SyntheticSpeech)) && File.Exists(voice) && File.Exists(reactions) && !File.Exists(protectedPath),"Standalone Russian speech");
         Installer.Install(root,null,true,delegate{},fps:"0");
         Check(File.GetLastWriteTimeUtc(voice)==stamp && Quiet(sys).Contains("Language = RUS") && Sum(ini)==edited,"Local switch lost prior settings");
         if(zip!=null) Check(Installer.FontStatus(root).Contains("компактный"),"Font selection lost");
@@ -581,15 +592,15 @@ class Checks {
         try {Installer.Validate(root,false); throw new Exception("Unknown standalone scripts accepted");}
         catch(InvalidDataException ex){Check(ex.Message.Contains("KM_Scripts.mod"),"Wrong standalone error");}
         File.Copy(Path.Combine(live,"Data","KM_Scripts.mod"),common,true);
-        Installer.Install(root,zip,false,delegate{},russianVoice:false);
+        Installer.Install(root,zip,false,delegate{},voice:VoiceMode.Polish);
         Check(Installer.Installed(root) && File.Exists(protectedPath) && File.Exists(font) &&
               !File.Exists(voice) && !File.Exists(reactions),"Standalone text-only install failed");
-        Installer.Install(root,null,false,delegate(int pct,string msg){Check(pct==0,"Unexpected file transfer");},russianVoice:false);
+        Installer.Install(root,null,false,delegate(int pct,string msg){Check(pct==0,"Unexpected file transfer");},voice:VoiceMode.Polish);
         Installer.ChangeMenu(root,false,delegate{});
-        Installer.Install(root,null,false,delegate{},russianText:false,russianVoice:false);
+        Installer.Install(root,null,false,delegate{},russianText:false,voice:VoiceMode.Polish);
         // Simulate an older installer that parked the unmodified Russian archive.
         File.WriteAllText(journal,File.ReadAllText(journal).Replace("\toriginal",""),Encoding.UTF8);
-        Installer.Install(root,null,false,delegate{},russianVoice:false);
+        Installer.Install(root,null,false,delegate{},voice:VoiceMode.Polish);
         Check(Sum(protectedPath)==Installer.WideMenu,"Parked menu not upgraded");
         Installer.Restore(root,delegate{});
         assertClean();

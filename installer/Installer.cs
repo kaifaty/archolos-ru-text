@@ -14,6 +14,8 @@ using System.Text.RegularExpressions;
 using Microsoft.Win32;
 
 namespace ArcholosRu {
+    internal enum VoiceMode { Russian, Polish, Hybrid }
+
     internal static partial class Installer {
         internal const string Bundle = "Archolos-RU-Full-27583160-Train.zip";
         const string GogId = "1565201708";
@@ -27,13 +29,14 @@ namespace ArcholosRu {
         const string LegacyTextHash = "269bda48d648280ec8509ca58afb073a2cd7ffd1be97e36cc3bf85bbffdcf450";
         const string EnglishScripts = "fa66ed27a8a73be2b5ce6e43ad52ad9351c87046583d4665e102bf42d8151e42";
         const string PolishScripts = "e02d67203345cc6cffa2b53859b4d15e80e296b6ca8e7b5560dbab1ef2b72626";
+        internal const string SyntheticSpeech = "Archolos_RU_VoXtream3_Speech_27571737.vdf";
         internal const string Reactions = "Archolos_RU_VoXtream3_Reactions_27571737.vdf";
         internal static readonly Dictionary<string,string> Assets = new Dictionary<string,string> {
             { "Archolos_RU_Speech_1.vdf", "e40bcb4822f4b8ad20cad35de1cd93be300afc8113a863e9eb8b45bf99120360" },
             { "Archolos_RU_Speech_2.vdf", "bcbf908532e21f49568514739804d9092541b7bb51993d4a477bfd1b8def222a" },
             { "Archolos_RU_Speech_3.vdf", "3bd369c582fc0be818d4844df0802eb7d721324d373c2f4e84eec6f2db7094cb" },
             { "Archolos_RU_Speech_4.vdf", "be292d33fc43d62569e0f427b29f64d687ca49d11db212f393b63847b5f0a94d" },
-            { "Archolos_RU_VoXtream3_Speech_27571737.vdf", "2a5eae24b11cea694185575dee362be641ba1dac7e85449823f63981e12429b1" },
+            { SyntheticSpeech, "2a5eae24b11cea694185575dee362be641ba1dac7e85449823f63981e12429b1" },
             { "Archolos_RU_VoXtream3_Reactions_27571737.vdf", "c395ecd078e0c4d06e9c1c59965882de9644bb28001996f4a488150d67bd2c33" },
             { "Archolos_RU_Text.mod", "0ea8aff325c873bf60d2196db6d1878d2fb50783817c0f63e20eaa9c6cb756e1" },
             { FontName, "b76f78ce224c946bbe36f4ad8778f8ccb873179a743df0a2be06c384ee669dfb" },
@@ -282,7 +285,7 @@ namespace ArcholosRu {
             { "Archolos_RU_Speech_2.vdf", 525138600L },
             { "Archolos_RU_Speech_3.vdf", 525289421L },
             { "Archolos_RU_Speech_4.vdf", 487255356L },
-            { "Archolos_RU_VoXtream3_Speech_27571737.vdf", 432640034L },
+            { SyntheticSpeech, 432640034L },
             { "Archolos_RU_VoXtream3_Reactions_27571737.vdf", 2637089L },
             { "Archolos_RU_Text.mod", 48636738L },
             { FontName, 3017037L },
@@ -362,11 +365,12 @@ namespace ArcholosRu {
         static bool OnlyFont(string[][] plan) {
             return plan.Length==1 && plan[0][0]==FontName;
         }
-        internal static void ReadLanguages(string root,out bool text,out bool voice,out bool reactions) {
+        internal static void ReadLanguages(string root,out bool text,out VoiceMode voice,out bool reactions) {
             var plan=ReadPlan(Backup(root));
-            if(OnlyFont(plan)) { text=true; voice=false; reactions=false; return; }
+            if(OnlyFont(plan)) { text=true; voice=VoiceMode.Polish; reactions=false; return; }
             text=Active(plan,TextArchive);
-            voice=Active(plan,VoiceArchive);
+            voice=!Active(plan,VoiceArchive) ? VoiceMode.Polish :
+                  Active(plan,SyntheticSpeech) ? VoiceMode.Russian : VoiceMode.Hybrid;
             reactions=plan.Any(a=>a[0]==Reactions && a[2]!="-") || File.Exists(Target(root,Reactions));
         }
         static string Disabled(string backup,string name) {
@@ -457,7 +461,7 @@ namespace ArcholosRu {
                 throw new IOException("Изменения отменены. " + installError.Message);
             }
         }
-        internal static string Install(string root, string zip, bool reactions, Action<int,string> progress, CancellationToken cancel=default(CancellationToken), string fps="60", bool russianText=true, bool russianVoice=true, bool? fontOnlyCompact=null) {
+        internal static string Install(string root, string zip, bool reactions, Action<int,string> progress, CancellationToken cancel=default(CancellationToken), string fps="60", bool russianText=true, VoiceMode voice=VoiceMode.Russian, bool? fontOnlyCompact=null) {
             bool fontOnly=fontOnlyCompact.HasValue;
             Require(FrameLimits.Contains(fps),"Выберите допустимый лимит FPS.");
             Validate(root,false);
@@ -483,7 +487,10 @@ namespace ArcholosRu {
             foreach (var asset in Assets) {
                 string name=asset.Key;
                 if(fontOnly && name!=FontName) continue;
-                bool wanted=name==TextArchive || name==FontName ? russianText : russianVoice && (name!=Reactions || reactions);
+                bool wanted=name==TextArchive || name==FontName ? russianText :
+                            name==SyntheticSpeech ? voice==VoiceMode.Russian :
+                            name==Reactions ? voice==VoiceMode.Russian && reactions :
+                            voice!=VoiceMode.Polish;
                 var prior=update ? previous.FirstOrDefault(a=>a[0]==name) : null;
                 cancel.ThrowIfCancellationRequested();
                 progress(0,"Проверка  ·  " + name);

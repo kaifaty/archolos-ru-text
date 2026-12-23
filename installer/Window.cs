@@ -8,7 +8,7 @@ using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
 [assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0.")]
-[assembly: AssemblyVersion("2.0.1.23")]
+[assembly: AssemblyVersion("2.0.1.24")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
@@ -132,7 +132,7 @@ namespace ArcholosRu {
             textLanguage.SelectedIndex=0;
             Note(fields,"Озвучка",282,137,80,26,bold,Ink);
             voiceLanguage.SetBounds(361,133,225,28); fields.Controls.Add(voiceLanguage);
-            voiceLanguage.Items.AddRange(new[]{"Русская · студия и ИИ","Польская · оригинал"});
+            voiceLanguage.Items.AddRange(new[]{"Русская · студия и ИИ","Польская · оригинал","Русская + польская"});
             voiceLanguage.SelectedIndex=0;
             textLanguage.SelectedIndexChanged+=delegate { UpdateStatus(); };
             voiceLanguage.SelectedIndexChanged+=delegate { UpdateStatus(); };
@@ -277,7 +277,8 @@ namespace ArcholosRu {
             action.Enabled=false;
             try {
                 string limit="60";
-                bool text=true,voice=true,extra=true;
+                bool text=true,extra=true;
+                VoiceMode voice=VoiceMode.Russian;
                 bool selected=await Task.Run(()=> {
                     Installer.Validate(root,false);
                     if (!Installer.Installed(root)) return false;
@@ -287,7 +288,7 @@ namespace ArcholosRu {
                 });
                 if (selected && !IsDisposed && !busy && root==game.Text) {
                     textLanguage.SelectedIndex=text || language==null ? 0 : 1;
-                    voiceLanguage.SelectedIndex=voice ? 0 : 1;
+                    voiceLanguage.SelectedIndex=(int)voice;
                     reactions.Checked=extra;
                     UpdateStatus();
                     limits[Array.IndexOf(Installer.FrameLimits,limit)].Checked=true;
@@ -413,12 +414,14 @@ namespace ArcholosRu {
             UpdateStatus();
         }
         void UpdateStatus() {
-            bool dub=voiceLanguage.SelectedIndex==0, russian=textLanguage.SelectedIndex==0;
-            reactions.Visible=dub;
+            var voice=(VoiceMode)voiceLanguage.SelectedIndex;
+            bool russian=textLanguage.SelectedIndex==0;
+            reactions.Visible=voice==VoiceMode.Russian;
             bool installed=game.TextLength>0 && Installer.Installed(game.Text);
             action.Text=installed ? "Проверить и обновить" : russian ? "Установить русский язык" : "Применить настройки";
             status.Text=game.TextLength==0 ? "Нажмите «Обзор…» в строке «Папка игры» и выберите папку «Архолоса» с Data и System." :
-                !dub ? "Оригинальные польские голоса. "+(installed ? "Установленная русская озвучка сохранится для переключения обратно." :
+                voice==VoiceMode.Hybrid ? "Записи Train Studio — на русском, остальные реплики и реакции — на польском. Без синтеза речи." :
+                voice==VoiceMode.Polish ? "Оригинальные польские голоса. "+(installed ? "Установленная русская озвучка сохранится для переключения обратно." :
                     russian ? "Для русского текста и шрифтов нужно около 52 МБ." : "Архивы русификатора скачивать не нужно.") :
                 installed ? "Закройте игру. Загрузятся только недостающие файлы. Настройки применятся при обновлении." :
                 "Русская озвучка сочетает записи Train Studio и синтезированные реплики. Голоса персонажей могут меняться.";
@@ -436,8 +439,9 @@ namespace ArcholosRu {
                 return;
             }
             string root=game.Text, zip=bundle.Text==Online ? null : bundle.Text;
-            bool russianText=textLanguage.SelectedIndex==0, russianVoice=voiceLanguage.SelectedIndex==0;
-            bool extra=russianVoice && reactions.Checked, undo=sender==restore;
+            bool russianText=textLanguage.SelectedIndex==0;
+            var voice=(VoiceMode)voiceLanguage.SelectedIndex;
+            bool extra=voice==VoiceMode.Russian && reactions.Checked, undo=sender==restore;
             string fps=(string)limits.Single(option=>option.Checked).Tag;
             var selected=Installer.Plugins.Where((p,i)=>plugins[i].Enabled && plugins[i].Checked).ToArray();
             bool? compact=null;
@@ -488,7 +492,7 @@ namespace ArcholosRu {
                     UpdateState(); status.Text=message; bar.Value=100;
                     return;
                 }
-                string result=graphicsOnly ? "" : await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token,fps,russianText,russianVoice));
+                string result=graphicsOnly ? "" : await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token,fps,russianText,voice));
                 if (undo) limits[0].Checked=true;
                 else if(!graphicsOnly) EnsureShortcut();
                 if(!graphicsOnly && !undo && (selected.Length>0 || Installer.Plugins.Any(p=>Installer.OwnPlugin(root,p)))) {
