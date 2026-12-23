@@ -129,9 +129,7 @@ namespace ArcholosRu {
         sealed class GogGame {
             [DataMember(Name="gameId")] public string Id { get; set; }
         }
-        static void ValidateGog(string game,bool hasLanguage) {
-            var info=Path.Combine(game,GogInfo);
-            Require(File.Exists(info),"Выберите корневую папку «Архолоса» из Steam или GOG.");
+        static void ValidateGog(string info) {
             const string invalid="Не удалось подтвердить установку «Архолоса» по файлу "+GogInfo+". "+VerifyFiles;
             GogGame product;
             try {
@@ -139,9 +137,6 @@ namespace ArcholosRu {
                     product=(GogGame)new DataContractJsonSerializer(typeof(GogGame)).ReadObject(stream);
             } catch(SerializationException) { throw new InvalidDataException(invalid); }
             Require(product!=null && product.Id==GogId,invalid);
-            Require(hasLanguage,"Для GOG нужна английская или польская версия «Архолоса» 2.0.1.");
-            Require(Hash(Path.Combine(game,"Data","KM_Scripts.mod"))==CommonScripts,
-                    "В GOG отсутствует или изменён KM_Scripts.mod. "+VerifyFiles);
         }
         static string ValidateSteam(string game,string acf,bool english,bool polish) {
             string s = File.ReadAllText(acf);
@@ -185,10 +180,19 @@ namespace ArcholosRu {
             string pl=Path.Combine(data,"KM_ScriptsPL.mod"), en=Path.Combine(data,"KM_ScriptsEN.mod");
             bool english=File.Exists(en), polish=File.Exists(pl);
             Require(!(english && polish),"В Data одновременно английские и польские скрипты. " + VerifyFiles);
-            // Never bypass an incomplete Steam update with a leftover GOG marker.
-            string source="GOG";
+            // An existing store manifest must still pass its checks.
+            string source="Выбранная папка";
             if(File.Exists(acf)) source=ValidateSteam(game,acf,english,polish);
-            else ValidateGog(game,english || polish);
+            else {
+                string info=Path.Combine(game,GogInfo);
+                if(File.Exists(info)) {
+                    ValidateGog(info);
+                    source="GOG";
+                }
+                Require(Hash(Path.Combine(data,"KM_Scripts.mod"))==CommonScripts,
+                        "В выбранной папке отсутствует или изменён Data\\KM_Scripts.mod. Нужен «Архолос» 2.0.1.");
+                Require(english || polish,"Нужна английская или польская версия «Архолоса» 2.0.1. В Data нет KM_ScriptsEN.mod или KM_ScriptsPL.mod.");
+            }
             if (english || polish) {
                 string scripts=english ? en : pl;
                 Require(Hash(scripts)==(english ? EnglishScripts : PolishScripts),
@@ -252,10 +256,10 @@ namespace ArcholosRu {
             Require(limit!=null,"В SystemPack.ini нет FPS_Limit в разделе [PARAMETERS]. Нужна стандартная конфигурация игры.");
             return text.Remove(limit.Index,limit.Length).Insert(limit.Index,value);
         }
-        static string Config(string name,string text,string original) {
+        static string Config(string name,string text,string original,string language="RUS") {
             foreach(var opt in Options.Where(o=>o[0]==name)) {
                 Group g=Field(text,opt[1],opt[2]);
-                string val=opt[3];
+                string val=opt[2]=="Language" ? language : opt[3];
                 if (original!=null) {
                     var before=Field(original,opt[1],opt[2]);
                     if (g==null || before==null || g.Value!=val) continue;
@@ -337,14 +341,33 @@ namespace ArcholosRu {
                         "В резервной папке есть незарегистрированный файл " + name + ". Сохраните его отдельно.");
             foreach(var row in plan)
                 Require(LegacyFiles.Contains(row[0]) ? row[2]=="-" && Regex.IsMatch(row[1],@"\A[0-9a-f]{64}\z") :
-                        Settings.Contains(row[0]) ? row[1]!="-" : Released(row[0],row[2]),
+                        Settings.Contains(row[0]) ? row[1]!="-" : row[2]=="-" || Released(row[0],row[2]),
                         "Неизвестный файл в резервной копии.");
             return plan;
         }
-        internal static bool UsesReactions(string root) {
-            return File.Exists(Target(root,Reactions)) || ReadPlan(Backup(root)).Any(a=>a[0]==Reactions);
+        const string TextArchive="Archolos_RU_Text.mod", VoiceArchive="Archolos_RU_Speech_1.vdf";
+        internal static string BaseLanguage(string root) {
+            if(File.Exists(Path.Combine(root,"Data","KM_ScriptsEN.mod"))) return "ENG";
+            if(File.Exists(Path.Combine(root,"Data","KM_ScriptsPL.mod"))) return "POL";
+            return null;
         }
-        static void Apply(string root,string staging,string backup,List<string[]> plan,string[][] previous,Action<int,string> progress,CancellationToken cancel) {
+        // Older versions installed both components and skipped files already in Data.
+        static bool Active(string[][] plan,string name) {
+            return !plan.Any(a=>a[0]==name && a[2]=="-");
+        }
+        internal static void ReadLanguages(string root,out bool text,out bool voice,out bool reactions) {
+            var plan=ReadPlan(Backup(root));
+            text=Active(plan,TextArchive);
+            voice=Active(plan,VoiceArchive);
+            reactions=plan.Any(a=>a[0]==Reactions && a[2]!="-") || File.Exists(Target(root,Reactions));
+        }
+        static string Disabled(string backup,string name) {
+            string path=Path.Combine(backup,name+".off");
+            Require(!Directory.Exists(path) && (!File.Exists(path) || (File.GetAttributes(path)&FileAttributes.ReparsePoint)==0),
+                    "Проверьте отключённый архив " + path);
+            return path;
+        }
+        static void Apply(string root,string staging,string backup,List<string[]> plan,string[][] previous,Dictionary<string,string> switches,Action<int,string> progress,CancellationToken cancel) {
             // Keep the first installation's originals. Only this update's replacements go into staging.
             bool update=previous!=null;
             var journal=update ? previous.ToList() : plan;
@@ -370,7 +393,14 @@ namespace ArcholosRu {
                     var item=plan[done]; string name=item[0], dest=Target(root,name), src=Path.Combine(source,name+".new");
                     progress(82+done*17/plan.Count,"Установка  ·  " + name);
                     Require(Hash(dest)==item[1],"Во время установки изменился " + name);
-                    if (item[2]=="-") File.Move(dest,Path.Combine(backup,name+".old"));
+                    string inactive;
+                    if(switches.TryGetValue(name,out inactive)) {
+                        if(item[2]=="-") File.Move(dest,inactive);
+                        else File.Move(inactive,dest);
+                    }
+                    else if (item[2]=="-") {
+                        if(item[1]!="-") File.Move(dest,Path.Combine(backup,name+".old"));
+                    }
                     else if (item[1]=="-") File.Move(src,dest);
                     else File.Replace(src,dest,Path.Combine(source,name+".old"));
                 }
@@ -388,7 +418,14 @@ namespace ArcholosRu {
                         var item=plan[--done];
                         string dest=Target(root,item[0]);
                         Require(Hash(dest)==item[2],"Во время обновления изменился " + item[0]);
-                        if (item[2]=="-") File.Move(Path.Combine(backup,item[0]+".old"),dest);
+                        string inactive;
+                        if(switches.TryGetValue(item[0],out inactive)) {
+                            if(item[2]=="-") File.Move(inactive,dest);
+                            else File.Move(dest,inactive);
+                        }
+                        else if (item[2]=="-") {
+                            if(item[1]!="-") File.Move(Path.Combine(backup,item[0]+".old"),dest);
+                        }
                         else if (item[1]=="-") File.Delete(dest);
                         else File.Replace(Path.Combine(staging,item[0]+".old"),dest,null);
                     }
@@ -398,7 +435,7 @@ namespace ArcholosRu {
                 throw new IOException("Изменения отменены. " + installError.Message);
             }
         }
-        internal static string Install(string root, string zip, bool reactions, Action<int,string> progress, CancellationToken cancel=default(CancellationToken), string fps="60") {
+        internal static string Install(string root, string zip, bool reactions, Action<int,string> progress, CancellationToken cancel=default(CancellationToken), string fps="60", bool russianText=true, bool russianVoice=true) {
             Require(FrameLimits.Contains(fps),"Выберите допустимый лимит FPS.");
             Validate(root,false);
             CheckClosed(root);
@@ -412,16 +449,45 @@ namespace ArcholosRu {
                             (a[1]=="-" || Hash(Path.Combine(backup,a[0]+".old"))==a[1]),
                             "Установка не завершена или повреждена резервная копия. Сначала выполните откат.");
                 }
-                reactions=previous.Any(a=>a[0]==Reactions) || File.Exists(Target(root,Reactions));
+                if(russianVoice && Active(previous,VoiceArchive))
+                    reactions=previous.Any(a=>a[0]==Reactions && a[2]!="-") || File.Exists(Target(root,Reactions));
             }
+            string language=russianText ? "RUS" : BaseLanguage(root);
+            Require(language!=null,"Для исходного текста установите английскую или польскую версию игры.");
             var plan=new List<string[]>();
+            var changes=new List<string[]>();
+            var switches=new Dictionary<string,string>();
             foreach (var asset in Assets) {
                 string name=asset.Key;
-                if (name==Reactions && !reactions) continue;
+                bool wanted=name==TextArchive || name==FontName ? russianText : russianVoice && (name!=Reactions || reactions);
+                var prior=update ? previous.FirstOrDefault(a=>a[0]==name) : null;
                 cancel.ThrowIfCancellationRequested();
                 progress(0,"Проверка  ·  " + name);
                 string before=Hash(Target(root,name));
-                if (before==asset.Value) continue;
+                string inactive=Disabled(backup,name);
+                if(File.Exists(inactive)) {
+                    Require(prior!=null && prior[2]=="-" && before=="-","Найдены две копии архива " + name + ". Проверьте папку игры.");
+                    if(!wanted) continue;
+                    Require(Hash(inactive)==asset.Value,"Изменён отключённый архив " + name + ". Сохраните его отдельно.");
+                    switches.Add(name,inactive);
+                    changes.Add(new[]{name,"-",asset.Value});
+                    continue;
+                }
+                if(!wanted) {
+                    if(before=="-" && prior!=null && prior[2]=="-") continue;
+                    if(before!="-") {
+                        Require(before==asset.Value && (prior==null || prior[2]==before),
+                                "Чтобы переключить язык, сохраните изменённый архив отдельно: " + name);
+                        // Only park our own verified archives. Keep pre-existing files in the original backup.
+                        if(prior!=null) switches.Add(name,inactive);
+                    }
+                    changes.Add(new[]{name,before,"-"});
+                    continue;
+                }
+                if (before==asset.Value) {
+                    Require(prior==null || prior[2]!="-","В Data вернулся отключённый файл " + name + ". Сохраните его отдельно.");
+                    continue;
+                }
                 if (update && before!="-")
                     Require(previous.Any(a=>a[0]==name && a[2]==before),
                             "После установки изменился " + name + ". Для обновления переместите этот файл из Data в отдельную папку.");
@@ -469,11 +535,19 @@ namespace ArcholosRu {
                         File.Move(Cached(cache,row[0]),Path.Combine(staging,row[0]+".new"));
                     if (!Directory.EnumerateFileSystemEntries(cache).Any()) Directory.Delete(cache);
                 }
+                plan.AddRange(changes);
                 foreach (string name in Settings) {
                     if (update && name!="SystemPack.ini") continue;
                     string dest=Target(root,name), scratch=Path.Combine(staging,name+".new");
-                    string before=Hash(dest), raw=ReadIni(dest), changed=update ? raw : Config(name,raw,null);
-                    if (name=="SystemPack.ini") changed=SetLimit(changed,fps);
+                    string before=Hash(dest), raw=ReadIni(dest), changed=update ? raw : Config(name,raw,null,language);
+                    if (name=="SystemPack.ini") {
+                        if(update && Active(previous,TextArchive)!=russianText) {
+                            var key=Field(changed,"CORE","Language");
+                            Require(key!=null,"В SystemPack.ini нет параметра Language.");
+                            changed=changed.Remove(key.Index,key.Length).Insert(key.Index,language);
+                        }
+                        changed=SetLimit(changed,fps);
+                    }
                     if (changed==raw) continue;
                     File.WriteAllBytes(scratch,ByteText.GetBytes(changed));
                     plan.Add(name=="SystemPack.ini" ? new[]{name,before,Hash(scratch),fps} : new[]{name,before,Hash(scratch)});
@@ -484,7 +558,7 @@ namespace ArcholosRu {
                 Validate(root,false);
                 CheckClosed(root);
                 cancel.ThrowIfCancellationRequested();
-                Apply(root,staging,backup,plan,previous,progress,cancel);
+                Apply(root,staging,backup,plan,previous,switches,progress,cancel);
                 applied=true;
             } finally {
                 // Leave the prior files for recovery if rolling back an update failed.
@@ -512,6 +586,13 @@ namespace ArcholosRu {
                 bool ini=Settings.Contains(name);
                 string fps=plan[i].Length==4 ? plan[i][3] : null;
                 progress(i*70/plan.Length,"Проверка  ·  " + name);
+                if(Assets.ContainsKey(name)) {
+                    string inactive=Disabled(backup,name);
+                    if(File.Exists(inactive)) {
+                        Require(after=="-" && Hash(inactive)==Assets[name],"Изменён отключённый архив " + name + ". Сохраните его отдельно.");
+                        work.Add(delegate { File.Delete(inactive); });
+                    }
+                }
                 if (LegacyFiles.Contains(name)) {
                     string present=Hash(file);
                     if (present==before && !File.Exists(old)) continue; // Not moved or already restored.
@@ -534,7 +615,7 @@ namespace ArcholosRu {
                     if (File.Exists(undo)) File.Delete(undo); // Uncommitted copy from a previous restore attempt.
                     if (ini && (current!=after || fps!=null) && current!="-") {
                         string live=ReadIni(file), original=ReadIni(old);
-                        string edited=Config(name,live,original);
+                        string edited=Config(name,live,original,Active(plan,TextArchive) ? "RUS" : BaseLanguage(root));
                         if (fps!=null) {
                             var saved=Field(original,"PARAMETERS","FPS_Limit");
                             if (saved!=null) edited=SetLimit(edited,saved.Value,fps);

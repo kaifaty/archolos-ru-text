@@ -402,6 +402,28 @@ class Checks {
         }
         Console.WriteLine("PASS 60, 90, 120 and uncapped, settings-only updates");
         string protectedPath=Path.Combine(data,"Archolos_RU_Text.mod");
+        bool textOn,voiceOn,extraOn;
+        Installer.ReadLanguages(root,out textOn,out voiceOn,out extraOn);
+        Check(textOn && voiceOn && extraOn,"Previous full install not recognized");
+        string beforeSwitch=Sum(journal);
+        bool switchFault=false;
+        try {
+            Installer.Install(root,null,false,delegate(int i,string msg){
+                if(i>82){switchFault=true; throw new IOException("switch failure");}
+            },fps:"0",russianVoice:false);
+        } catch(IOException) { if(!switchFault) throw; }
+        Check(switchFault && File.Exists(voice) && File.Exists(reactions) && Sum(journal)==beforeSwitch,"Failed switch rollback");
+        Installer.Install(root,null,false,delegate{},fps:"0",russianVoice:false);
+        Installer.ReadLanguages(root,out textOn,out voiceOn,out extraOn);
+        Check(textOn && !voiceOn && !extraOn && File.Exists(font) && File.Exists(protectedPath),"Text-only selection");
+        Check(Installer.Assets.Keys.Where(n=>n.EndsWith(".vdf") && n!=Path.GetFileName(font)).All(n=>!File.Exists(Path.Combine(data,n))),"Russian speech still active");
+        Installer.Install(root,null,false,delegate{},fps:"0",russianText:false,russianVoice:false);
+        Check(!File.Exists(font) && !File.Exists(protectedPath) && Quiet(sys).Contains(english ? "Language = ENG" : "Language = POL"),"Original text not restored");
+        Installer.Install(root,null,true,delegate{},fps:"0",russianText:false);
+        Check(File.Exists(voice) && File.Exists(reactions) && !File.Exists(protectedPath),"Standalone Russian speech");
+        Installer.Install(root,null,true,delegate{},fps:"0");
+        Check(File.GetLastWriteTimeUtc(voice)==stamp && Quiet(sys).Contains("Language = RUS") && Sum(ini)==edited,"Local switch lost prior settings");
+        Console.WriteLine("PASS independent text and voice, interrupted switch, reactivation without downloading");
         File.AppendAllText(protectedPath,"user edit");
         try { Installer.Install(root,zip,true,delegate{}); throw new Exception("Modified file overwritten"); } catch(InvalidDataException){}
         try { Installer.Restore(root,delegate{}); throw new Exception("Modified file deleted"); } catch(InvalidDataException){}
@@ -453,6 +475,19 @@ class Checks {
         Installer.Restore(root,delegate{});
         assertClean();
         Console.WriteLine("PASS GOG product, Steam update guard, install, update and rollback");
+        File.Move(info,Path.Combine(scratch,"gog.info"));
+        original.Remove(info);
+        File.AppendAllText(common,"modified");
+        try {Installer.Validate(root,false); throw new Exception("Unknown standalone scripts accepted");}
+        catch(InvalidDataException ex){Check(ex.Message.Contains("KM_Scripts.mod"),"Wrong standalone error");}
+        File.Copy(Path.Combine(live,"Data","KM_Scripts.mod"),common,true);
+        Installer.Install(root,zip,false,delegate{},russianVoice:false);
+        Check(Installer.Installed(root) && File.Exists(protectedPath) && File.Exists(font) &&
+              !File.Exists(voice) && !File.Exists(reactions),"Standalone text-only install failed");
+        Installer.Install(root,null,false,delegate(int pct,string msg){Check(pct==0,"Unexpected file transfer");},russianVoice:false);
+        Installer.Restore(root,delegate{});
+        assertClean();
+        Console.WriteLine("PASS standalone folder without store metadata, common scripts check, install and rollback");
         Console.WriteLine("All checks passed.");
     }
 }
