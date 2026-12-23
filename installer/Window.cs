@@ -7,13 +7,16 @@ using System.Threading.Tasks;
 using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
-[assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0 в Steam и GOG.")]
-[assembly: AssemblyVersion("2.0.1.21")]
+[assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0.")]
+[assembly: AssemblyVersion("2.0.1.22")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
         readonly TextBox game = new TextBox(), bundle = new TextBox();
         readonly CheckBox reactions = new CheckBox(), dxvk = new CheckBox();
+        readonly ComboBox textLanguage=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList};
+        readonly ComboBox voiceLanguage=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList};
+        bool lockedReactions;
         readonly ComboBox renderer=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList};
         readonly Button graphics=new Button {UseVisualStyleBackColor=true};
         readonly Label graphicsHint=new Label();
@@ -77,7 +80,7 @@ namespace ArcholosRu {
             Font=new Font("Segoe UI",10F);
             AutoScaleDimensions=new SizeF(96,96);
             AutoScaleMode=AutoScaleMode.Dpi;
-            const int shift=56;
+            const int languages=36, shift=56+languages;
             int extraHeight=26*((plugins.Length+1)/2)+25+48+shift;
             FormBorderStyle=FormBorderStyle.FixedDialog; MaximizeBox=false;
             AutoScroll=true;
@@ -103,7 +106,7 @@ namespace ArcholosRu {
             };
             head.Controls.Add(release);
             fields.SetBounds(32,103,589,254+extraHeight); Controls.Add(fields);
-            Row("Папка игры в Steam или GOG",game,0,delegate {
+            Row("Папка игры",game,0,delegate {
                 using(var dlg=new FolderBrowserDialog {Description="Выберите папку Архолоса с Data и System", ShowNewFolderButton=false}) {
                     if(dlg.ShowDialog(this)==DialogResult.OK) { game.Text=dlg.SelectedPath; SelectGame(); }
                 }
@@ -118,17 +121,28 @@ namespace ArcholosRu {
                     if(dlg.ShowDialog(this)==DialogResult.OK) { bundle.Text=dlg.FileName; button.Text="Из сети"; UpdateStatus(); }
                 }
             });
+            var bold=new Font(Font,FontStyle.Bold);
+            Note(fields,"Текст",0,137,55,26,bold,Ink);
+            textLanguage.SetBounds(57,133,209,28); fields.Controls.Add(textLanguage);
+            textLanguage.Items.Add("Русский");
+            textLanguage.SelectedIndex=0;
+            Note(fields,"Озвучка",282,137,80,26,bold,Ink);
+            voiceLanguage.SetBounds(361,133,225,28); fields.Controls.Add(voiceLanguage);
+            voiceLanguage.Items.AddRange(new[]{"Русская · студия и ИИ","Польская · оригинал"});
+            voiceLanguage.SelectedIndex=0;
+            textLanguage.SelectedIndexChanged+=delegate { UpdateStatus(); };
+            voiceLanguage.SelectedIndexChanged+=delegate { UpdateStatus(); };
             reactions.Text="Установить также 274 синтетические реакции";
-            reactions.Checked=true; reactions.SetBounds(0,134,582,27); fields.Controls.Add(reactions);
-            Note(fields,"Графика",0,168,88,26,new Font(Font,FontStyle.Bold),Ink);
+            reactions.Checked=true; reactions.SetBounds(0,134+languages,582,27); fields.Controls.Add(reactions);
+            Note(fields,"Графика",0,168+languages,88,26,new Font(Font,FontStyle.Bold),Ink);
             renderer.Items.AddRange(Installer.RendererNames);
-            renderer.SetBounds(91,163,307,28); fields.Controls.Add(renderer);
-            graphics.SetBounds(406,162,180,31); fields.Controls.Add(graphics);
+            renderer.SetBounds(91,163+languages,307,28); fields.Controls.Add(renderer);
+            graphics.SetBounds(406,162+languages,180,31); fields.Controls.Add(graphics);
             graphics.Click+=Run;
             dxvk.Text="Режим совместимости для AMD (DXVK 2.7.1, нужен Vulkan 1.3)";
-            graphicsHint.SetBounds(0,196,580,24); fields.Controls.Add(graphicsHint);
-            dxvk.SetBounds(0,193,580,27); fields.Controls.Add(dxvk);
-            gpu.SetBounds(0,220,585,24); fields.Controls.Add(gpu);
+            graphicsHint.SetBounds(0,196+languages,580,24); fields.Controls.Add(graphicsHint);
+            dxvk.SetBounds(0,193+languages,580,27); fields.Controls.Add(dxvk);
+            gpu.SetBounds(0,220+languages,585,24); fields.Controls.Add(gpu);
             renderer.SelectedIndexChanged+=delegate { GraphicsState(); };
             dxvk.CheckedChanged+=delegate { GraphicsState(); };
             Shown+=async delegate {
@@ -153,7 +167,7 @@ namespace ArcholosRu {
                 plugins[i].SetBounds((i%2)*295,266+shift+(i/2)*26,290,25);
                 fields.Controls.Add(plugins[i]);
             }
-            Note(fields,"Steam или GOG (английская и польская версии). Старые архивы сохранятся для отката. Нужно до 2,56 ГБ, для графики ещё до 300 МБ.",0,203+extraHeight,582,51,Font,Ink);
+            Note(fields,"Можно выбрать папку игры без Steam и GOG. Старые архивы сохранятся для отката. Нужно до 2,56 ГБ, для графики ещё до 300 МБ.",0,203+extraHeight,582,51,Font,Ink);
             bar.SetBounds(32,362+extraHeight,586,8); Controls.Add(bar);
             status.SetBounds(30,380+extraHeight,589,57); status.UseMnemonic=false; Controls.Add(status);
             action.SetBounds(32,448+extraHeight,586,47); action.Font=new Font(Font,FontStyle.Bold);
@@ -224,6 +238,14 @@ namespace ArcholosRu {
         }
         async void SelectGame() {
             limits[0].Checked=true;
+            lockedReactions=false;
+            textLanguage.SelectedIndex=0;
+            if(textLanguage.Items.Count>1) textLanguage.Items.RemoveAt(1);
+            string language=Installer.BaseLanguage(game.Text);
+            if(language!=null) textLanguage.Items.Add(language=="ENG" ? "Английский · игра" : "Польский · игра");
+            textLanguage.Enabled=language!=null;
+            voiceLanguage.SelectedIndex=0;
+            reactions.Checked=true;
             UpdateState();
             string root=game.Text;
             if (root.Length==0) return;
@@ -231,14 +253,20 @@ namespace ArcholosRu {
             action.Enabled=false;
             try {
                 string limit="60";
-                bool? selected=await Task.Run(()=> {
+                bool text=true,voice=true,extra=true;
+                bool selected=await Task.Run(()=> {
                     Installer.Validate(root,false);
-                    if (!Installer.Installed(root)) return (bool?)null;
+                    if (!Installer.Installed(root)) return false;
                     limit=Installer.FrameLimit(root);
-                    return (bool?)Installer.UsesReactions(root);
+                    Installer.ReadLanguages(root,out text,out voice,out extra);
+                    return true;
                 });
-                if (selected.HasValue && !IsDisposed && !busy && root==game.Text) {
-                    reactions.Checked=selected.Value;
+                if (selected && !IsDisposed && !busy && root==game.Text) {
+                    lockedReactions=voice;
+                    textLanguage.SelectedIndex=text || language==null ? 0 : 1;
+                    voiceLanguage.SelectedIndex=voice ? 0 : 1;
+                    reactions.Checked=!voice || extra;
+                    UpdateStatus();
                     limits[Array.IndexOf(Installer.FrameLimits,limit)].Checked=true;
                 }
             }
@@ -291,8 +319,6 @@ namespace ArcholosRu {
         }
         void UpdateState() {
             bool installed=game.TextLength>0 && Installer.Installed(game.Text);
-            reactions.Enabled=!installed;
-            if (installed) reactions.Checked=File.Exists(Path.Combine(game.Text,"Data",Installer.Reactions));
             bool managed=game.TextLength>0 && Installer.OwnRenderer(game.Text);
             bool proxy=game.TextLength>0 && Installer.HasProxy(game.Text);
             bool foreign=proxy && !managed;
@@ -316,15 +342,20 @@ namespace ArcholosRu {
             }
             restore.Visible=restore.Enabled=installed || managed || withPlugins;
             action.Width=restore.Enabled ? restore.Left-action.Left-12 : bar.Width;
-            action.Text=installed ? "Проверить и обновить" : "Установить русский язык";
             action.Enabled=game.TextLength>0 && bundle.TextLength>0;
             UpdateStatus();
         }
         void UpdateStatus() {
-            status.Text=game.TextLength>0 && Installer.Installed(game.Text) ? "Закройте игру. Загрузятся только изменившиеся или недостающие файлы. Выбранный лимит FPS применится при обновлении." :
-                game.TextLength==0 ? "Укажите папку «Архолоса» из Steam или GOG." :
-                bundle.Text==Online ? "Закройте игру. Текст, шрифты и озвучка загрузятся с GitHub. Через «Обзор…» можно выбрать локальный ZIP." :
-                "Закройте игру. Файлы ZIP будут проверены перед установкой. Прежние версии сохранятся для отката.";
+            bool dub=voiceLanguage.SelectedIndex==0, russian=textLanguage.SelectedIndex==0;
+            reactions.Enabled=dub && !lockedReactions;
+            reactions.Visible=dub;
+            bool installed=game.TextLength>0 && Installer.Installed(game.Text);
+            action.Text=installed ? "Проверить и обновить" : russian ? "Установить русский язык" : "Применить настройки";
+            status.Text=game.TextLength==0 ? "Нажмите «Обзор…» в строке «Папка игры» и выберите папку «Архолоса» с Data и System." :
+                !dub ? "Оригинальные польские голоса. "+(installed ? "Установленная русская озвучка сохранится для переключения обратно." :
+                    russian ? "Для русского текста и шрифтов нужно около 52 МБ." : "Архивы русификатора скачивать не нужно.") :
+                installed ? "Закройте игру. Загрузятся только недостающие файлы. Настройки применятся при обновлении." :
+                "Русская озвучка сочетает записи Train Studio и синтезированные реплики. Голоса персонажей могут меняться.";
         }
         void Report(int percent,string message) {
             BeginInvoke(new Action(delegate {
@@ -339,7 +370,8 @@ namespace ArcholosRu {
                 return;
             }
             string root=game.Text, zip=bundle.Text==Online ? null : bundle.Text;
-            bool extra=reactions.Checked, undo=sender==restore;
+            bool russianText=textLanguage.SelectedIndex==0, russianVoice=voiceLanguage.SelectedIndex==0;
+            bool extra=russianVoice && reactions.Checked, undo=sender==restore;
             string fps=(string)limits.Single(option=>option.Checked).Tag;
             var selected=Installer.Plugins.Where((p,i)=>plugins[i].Enabled && plugins[i].Checked).ToArray();
             bool graphicsOnly=sender==graphics;
@@ -366,9 +398,15 @@ namespace ArcholosRu {
             if (!undo && zip==null) { action.Text="Отменить загрузку"; action.Enabled=true; }
             bar.Value=0;status.Text="Проверка сборки игры…";
             try {
-                string result=graphicsOnly ? "" : await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token,fps));
-                if (undo) limits[0].Checked=true;
-                else if(!graphicsOnly) EnsureShortcut();
+                string result=graphicsOnly ? "" : await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token,fps,russianText,russianVoice));
+                if (undo) {
+                    limits[0].Checked=true;
+                    lockedReactions=false;
+                } else if(!graphicsOnly) {
+                    lockedReactions=russianVoice;
+                    if(!russianVoice) reactions.Checked=true;
+                    EnsureShortcut();
+                }
                 if(!graphicsOnly && !undo && (selected.Length>0 || Installer.Plugins.Any(p=>Installer.OwnPlugin(root,p)))) {
                     action.Text="Отменить загрузку плагинов";
                     action.Enabled=true;
