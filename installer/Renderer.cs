@@ -138,15 +138,16 @@ namespace ArcholosRu {
             }
             return text;
         }
-        static void StageApi(string root,string stage,bool hadNightly,int choice,
+        static void StageApi(string root,string stage,bool hadNightly,int choice,int preset,
                              Dictionary<string,string> before,Dictionary<string,string> after) {
             bool installing=choice>=Nightly11;
-            if(!hadNightly && !installing) return;
+            if(!hadNightly && !installing && preset==0) return;
+            if(preset!=0) StageWorld(root,stage,preset,before,after);
             string file=GraphicsPath(root,ApiIni,false), backup=GraphicsPath(root,ApiBackup,false);
             bool exists=File.Exists(file);
             string raw=exists ? ReadIni(file) : "";
             string light=GraphicsPath(root,LightBackup,false);
-            string next=raw;
+            string next=preset<0 ? StagePreset(root,stage,raw,preset,false,before,after) : raw;
             if(File.Exists(light)) {
                 Require(hadNightly,"Сохраните прежнюю копию настроек вне игры: "+light);
                 before.Add(LightBackup,Hash(light));
@@ -158,7 +159,7 @@ namespace ArcholosRu {
                 if(!hadNightly || !File.Exists(backup)) {
                     Require(!File.Exists(backup),"Сохраните прежнюю копию настроек вне игры: "+backup);
                     string original=Path.Combine(stage,"original.ini");
-                    File.WriteAllBytes(original,ByteText.GetBytes(raw));
+                    File.WriteAllBytes(original,ByteText.GetBytes(next));
                     after.Add(ApiBackup,original);
                 }
                 next=SetApi(next,choice==Nightly11 ? "D3D11" : "D3D12");
@@ -177,6 +178,7 @@ namespace ArcholosRu {
                     next=next==SetApi(original,key.Value) ? original : SetApi(next,previous==null ? null : previous.Value);
                 }
             }
+            if(preset>0) next=StagePreset(root,stage,next,preset,false,before,after);
             if(next==raw) return;
             if(exists) before.Add(ApiIni,Hash(new MemoryStream(ByteText.GetBytes(raw))));
             if(next.Length==0) return;
@@ -244,7 +246,14 @@ namespace ArcholosRu {
         static void RemoveRenderer(string root,Action<int,string> progress) {
             ChangeRenderer(root,0,false,progress,CancellationToken.None);
         }
-        internal static bool ChangeRenderer(string root,int choice,bool dxvk,Action<int,string> progress,CancellationToken cancel,bool replaceExternal=false) {
+        internal static bool ChangeRenderer(string root,int choice,bool dxvk,Action<int,string> progress,CancellationToken cancel,bool replaceExternal=false,int preset=0) {
+            bool dx11=choice>=1 && choice<=Nightly11;
+            Require(preset>=-1 && preset<=4 && (dx11 || preset==0),"Выберите профиль DX11.");
+            bool hasPreset=HasPreset(root);
+            Require(hasPreset==File.Exists(Path.Combine(root,WorldBackup)),
+                    "Для профиля DX11 нужны обе резервные копии настроек. Проверьте файлы Archolos-RU-restore-DX11*.ini.");
+            if(!dx11 && hasPreset) preset=-1;
+            Require(preset!=-1 || hasPreset,"В этой папке нет резервной копии профиля DX11.");
             Require(choice>=0 && choice<RendererNames.Length && (!dxvk || (choice==1 || choice==2)),"Сначала выберите GD3D11.");
             Validate(root,choice==0);
             CheckClosed(root);
@@ -261,7 +270,7 @@ namespace ArcholosRu {
             if(dxvk) target.Add(Dxvk);
             var add=target.Except(active).ToList();
             var remove=active.Except(target).ToList();
-            if(add.Count==0 && remove.Count==0 && choice==CurrentRenderer(root)) return false;
+            if(preset==0 && add.Count==0 && remove.Count==0 && choice==CurrentRenderer(root)) return false;
             if(choice>0 && active.Contains(Renderers[packIndex]))
                 Require(HasProxy(root),"Файлы GD3D11 неполны. Выберите «Без GD3D11», затем установите заново.");
             string cache=Path.Combine(root,Cache);
@@ -318,7 +327,7 @@ namespace ArcholosRu {
                 }
                 if((saved && outgoing.Count!=0) || (external && choice>0))
                     StageExternal(root,stage,outgoing,originals,before,after,cancel);
-                StageApi(root,stage,active.Contains(Nightly),choice,before,after);
+                StageApi(root,stage,active.Contains(Nightly),choice,preset,before,after);
                 CheckClosed(root);
                 cancel.ThrowIfCancellationRequested();
                 progress(75,"Применение настроек графики");

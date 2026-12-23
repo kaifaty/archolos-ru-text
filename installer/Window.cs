@@ -8,7 +8,7 @@ using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
 [assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0.")]
-[assembly: AssemblyVersion("2.0.1.22")]
+[assembly: AssemblyVersion("2.0.1.23")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
@@ -16,8 +16,12 @@ namespace ArcholosRu {
         readonly CheckBox reactions = new CheckBox(), dxvk = new CheckBox();
         readonly ComboBox textLanguage=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList};
         readonly ComboBox voiceLanguage=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList};
-        bool lockedReactions;
+        readonly Button layout=new Button {UseVisualStyleBackColor=true};
+        readonly Label fontState=new Label();
+        readonly Button fontOnly=new Button {Text="Только шрифт…",UseVisualStyleBackColor=true};
         readonly ComboBox renderer=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList};
+        readonly ComboBox preset=new ComboBox {DropDownStyle=ComboBoxStyle.DropDownList};
+        int recommended;
         readonly Button graphics=new Button {UseVisualStyleBackColor=true};
         readonly Label graphicsHint=new Label();
         readonly Label gpu=new Label {AutoEllipsis=true};
@@ -80,8 +84,8 @@ namespace ArcholosRu {
             Font=new Font("Segoe UI",10F);
             AutoScaleDimensions=new SizeF(96,96);
             AutoScaleMode=AutoScaleMode.Dpi;
-            const int languages=36, shift=56+languages;
-            int extraHeight=26*((plugins.Length+1)/2)+25+48+shift;
+            const int languages=36, shift=90+languages;
+            int extraHeight=72+26*((plugins.Length+1)/2)+25+48+shift;
             FormBorderStyle=FormBorderStyle.FixedDialog; MaximizeBox=false;
             AutoScroll=true;
             ClientSize=new Size(650,513+extraHeight);
@@ -132,7 +136,7 @@ namespace ArcholosRu {
             voiceLanguage.SelectedIndex=0;
             textLanguage.SelectedIndexChanged+=delegate { UpdateStatus(); };
             voiceLanguage.SelectedIndexChanged+=delegate { UpdateStatus(); };
-            reactions.Text="Установить также 274 синтетические реакции";
+            reactions.Text="Синтетические крики, вздохи и другие реакции (274 записи)";
             reactions.Checked=true; reactions.SetBounds(0,134+languages,582,27); fields.Controls.Add(reactions);
             Note(fields,"Графика",0,168+languages,88,26,new Font(Font,FontStyle.Bold),Ink);
             renderer.Items.AddRange(Installer.RendererNames);
@@ -143,11 +147,27 @@ namespace ArcholosRu {
             graphicsHint.SetBounds(0,196+languages,580,24); fields.Controls.Add(graphicsHint);
             dxvk.SetBounds(0,193+languages,580,27); fields.Controls.Add(dxvk);
             gpu.SetBounds(0,220+languages,585,24); fields.Controls.Add(gpu);
-            renderer.SelectedIndexChanged+=delegate { GraphicsState(); };
+            Note(fields,"Профиль",0,248+languages,88,26,bold,Ink);
+            preset.SetBounds(91,244+languages,495,28); fields.Controls.Add(preset);
+            preset.Items.AddRange(Installer.Presets);
+            preset.Items.Add("Автоматически · определение видеокарты…");
+            preset.Items.Add("Вернуть настройки до профиля DX11");
+            preset.SelectedIndex=0;
+            preset.SelectedIndexChanged+=delegate { GraphicsState(); };
+            renderer.SelectedIndexChanged+=delegate {
+                preset.SelectedIndex=NewDx11() && recommended>0 ? 5 : 0;
+                GraphicsState();
+            };
             dxvk.CheckedChanged+=delegate { GraphicsState(); };
             Shown+=async delegate {
-                var text=await Task.Run(()=>Adapters());
-                if(!IsDisposed) gpu.Text=text;
+                var result=await Task.Run(()=>Adapters());
+                if(IsDisposed) return;
+                gpu.Text=result.Item1;
+                recommended=result.Item2;
+                preset.Items[5]=recommended==0 ? "Автоподбор недоступен · выберите профиль вручную" :
+                    "Автоматически · "+Installer.Presets[recommended];
+                if(NewDx11() && preset.SelectedIndex==0 && recommended>0) preset.SelectedIndex=5;
+                GraphicsState();
             };
             Note(fields,"Лимит FPS",0,195+shift,99,25,new Font(Font,FontStyle.Bold),Ink);
             var hint=new Label();
@@ -167,6 +187,11 @@ namespace ArcholosRu {
                 plugins[i].SetBounds((i%2)*295,266+shift+(i/2)*26,290,25);
                 fields.Controls.Add(plugins[i]);
             }
+            fontState.SetBounds(0,135+extraHeight,398,26); fields.Controls.Add(fontState);
+            fontOnly.SetBounds(406,130+extraHeight,180,31); fields.Controls.Add(fontOnly);
+            fontOnly.Click+=Run;
+            layout.SetBounds(0,166+extraHeight,586,31); fields.Controls.Add(layout);
+            layout.Click+=Run;
             Note(fields,"Можно выбрать папку игры без Steam и GOG. Старые архивы сохранятся для отката. Нужно до 2,56 ГБ, для графики ещё до 300 МБ.",0,203+extraHeight,582,51,Font,Ink);
             bar.SetBounds(32,362+extraHeight,586,8); Controls.Add(bar);
             status.SetBounds(30,380+extraHeight,589,57); status.UseMnemonic=false; Controls.Add(status);
@@ -238,7 +263,6 @@ namespace ArcholosRu {
         }
         async void SelectGame() {
             limits[0].Checked=true;
-            lockedReactions=false;
             textLanguage.SelectedIndex=0;
             if(textLanguage.Items.Count>1) textLanguage.Items.RemoveAt(1);
             string language=Installer.BaseLanguage(game.Text);
@@ -262,10 +286,9 @@ namespace ArcholosRu {
                     return true;
                 });
                 if (selected && !IsDisposed && !busy && root==game.Text) {
-                    lockedReactions=voice;
                     textLanguage.SelectedIndex=text || language==null ? 0 : 1;
                     voiceLanguage.SelectedIndex=voice ? 0 : 1;
-                    reactions.Checked=!voice || extra;
+                    reactions.Checked=extra;
                     UpdateStatus();
                     limits[Array.IndexOf(Installer.FrameLimits,limit)].Checked=true;
                 }
@@ -279,24 +302,52 @@ namespace ArcholosRu {
                 }
             }
         }
-        static string Adapters() {
+        static long MemoryMb(string name) {
+            // Win32_VideoController.AdapterRAM truncates capacities above 4 GiB.
             try {
-                using(var query=new System.Management.ManagementObjectSearcher("SELECT Name,PNPDeviceID FROM Win32_VideoController"))
-                using(var list=query.Get()) {
-                    var names=new System.Collections.Generic.List<string>();
-                    bool amd=false;
-                    foreach(System.Management.ManagementObject device in list) {
-                        using(device) {
-                            string id=Convert.ToString(device["PNPDeviceID"]);
-                            if(!id.StartsWith("PCI",StringComparison.OrdinalIgnoreCase)) continue;
-                            names.Add(Convert.ToString(device["Name"]));
-                            amd|=id.IndexOf("VEN_1002",StringComparison.OrdinalIgnoreCase)>=0;
+                using(var root=Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}")) {
+                    if(root==null) return 0;
+                    foreach(string id in root.GetSubKeyNames().Where(x=>x.Length==4)) {
+                        using(var key=root.OpenSubKey(id)) {
+                            if(key!=null && String.Equals(name,key.GetValue("DriverDesc") as string,StringComparison.OrdinalIgnoreCase))
+                                return Convert.ToInt64(key.GetValue("HardwareInformation.qwMemorySize"))/1048576;
                         }
                     }
-                    if(names.Count>0) return String.Join(" / ",names)+(amd ? "  ·  При вылетах DX11 попробуйте DXVK." : "");
+                }
+            } catch(Exception) { } // Use model and resolution when driver memory information is missing.
+            return 0;
+        }
+        internal static Tuple<string,int> Adapters() {
+            try {
+                using(var query=new System.Management.ManagementObjectSearcher(
+                    "SELECT Name,PNPDeviceID,CurrentHorizontalResolution,CurrentVerticalResolution FROM Win32_VideoController"))
+                using(var list=query.Get()) {
+                    Tuple<string,int> result=null;
+                    foreach(System.Management.ManagementObject device in list) using(device) {
+                        string id=Convert.ToString(device["PNPDeviceID"]);
+                        if(!id.StartsWith("PCI",StringComparison.OrdinalIgnoreCase)) continue;
+                        int w=Convert.ToInt32(device["CurrentHorizontalResolution"]),h=Convert.ToInt32(device["CurrentVerticalResolution"]);
+                        if(w<=0 || h<=0) continue;
+                        if(result!=null) return Tuple.Create("Несколько активных видеокарт · выберите профиль вручную.",0);
+                        string name=Convert.ToString(device["Name"]);
+                        long mb=MemoryMb(name);
+                        string amd=id.IndexOf("VEN_1002",StringComparison.OrdinalIgnoreCase)>=0 ? " · При вылетах DX11 попробуйте DXVK." : "";
+                        result=Tuple.Create(name+(mb>0 ? " · "+(mb/1024.0).ToString("0.#")+" ГБ" : "")+" · "+w+"×"+h+amd,
+                            Installer.Recommend(name,mb,w,h));
+                    }
+                    if(result!=null) return result;
                 }
             } catch(Exception) { } // WMI can be unavailable. Selection remains manual.
-            return "Видеокарта не определена. Выберите рендерер вручную.";
+            return Tuple.Create("Видеокарта не определена · выберите профиль вручную.",0);
+        }
+        bool NewDx11() {
+            return renderer.SelectedIndex>0 && renderer.SelectedIndex<=Installer.Nightly11 &&
+                game.TextLength>0 && Installer.CurrentRenderer(game.Text)==0 && !Installer.HasProxy(game.Text);
+        }
+        int SelectedPreset() {
+            if(renderer.SelectedIndex<=0 || renderer.SelectedIndex>Installer.Nightly11) return 0;
+            return preset.SelectedIndex==5 ? recommended : preset.SelectedIndex==6 ? -1 : preset.SelectedIndex;
         }
         void GraphicsState() {
             bool enabled=game.TextLength>0 && renderer.SelectedIndex>=0;
@@ -314,11 +365,25 @@ namespace ArcholosRu {
                 "Выберите DX11 или DX12. Параметры запуска менять не нужно.";
             graphics.Text=renderer.SelectedIndex!=0 || foreign ? "Применить графику" :
                 Installer.HasExternalBackup(game.Text) ? "Вернуть прежний" : "Убрать GD3D11";
-            graphics.Enabled=enabled && (renderer.SelectedIndex!=Installer.CurrentRenderer(game.Text)
+            preset.Enabled=enabled && renderer.SelectedIndex>=1 && renderer.SelectedIndex<=Installer.Nightly11;
+            graphics.Enabled=enabled && (SelectedPreset()!=0 || renderer.SelectedIndex!=Installer.CurrentRenderer(game.Text)
                 || dxvk.Checked!=Installer.OwnDxvk(game.Text));
         }
         void UpdateState() {
+            fontOnly.Enabled=game.TextLength>0;
+            fontState.Text="Шрифт · выберите папку игры";
+            if(fontOnly.Enabled) {
+                try { fontState.Text="Шрифт · "+Installer.FontStatus(game.Text); }
+                catch(System.Exception) { fontState.Text="Шрифт · ошибка проверки"; }
+            }
             bool installed=game.TextLength>0 && Installer.Installed(game.Text);
+            bool? wide=null;
+            try { if(installed) wide=Installer.MenuLayout(game.Text); }
+            catch(Exception) { layout.Enabled=false; }
+            layout.Enabled=wide.HasValue;
+            layout.Tag=wide==false;
+            layout.Text=!wide.HasValue ? "Разметка меню · нужен установленный русский текст" :
+                wide.Value ? "Вернуть прежнюю разметку и подписи" : "Применить новую разметку и короткие подписи";
             bool managed=game.TextLength>0 && Installer.OwnRenderer(game.Text);
             bool proxy=game.TextLength>0 && Installer.HasProxy(game.Text);
             bool foreign=proxy && !managed;
@@ -326,6 +391,8 @@ namespace ArcholosRu {
             renderer.Items[0]=foreign ? "Оставить текущую графику" :
                 managed && Installer.HasExternalBackup(game.Text) ? "Вернуть прежнюю графику" : Installer.RendererNames[0];
             renderer.SelectedIndex=managed ? Installer.CurrentRenderer(game.Text) : 0;
+            preset.Items[0]=managed ? Installer.PresetStatus(game.Text) : Installer.Presets[0];
+            preset.SelectedIndex=0;
             dxvk.Checked=managed && Installer.OwnDxvk(game.Text);
             GraphicsState();
             bool withPlugins=false;
@@ -347,7 +414,6 @@ namespace ArcholosRu {
         }
         void UpdateStatus() {
             bool dub=voiceLanguage.SelectedIndex==0, russian=textLanguage.SelectedIndex==0;
-            reactions.Enabled=dub && !lockedReactions;
             reactions.Visible=dub;
             bool installed=game.TextLength>0 && Installer.Installed(game.Text);
             action.Text=installed ? "Проверить и обновить" : russian ? "Установить русский язык" : "Применить настройки";
@@ -374,10 +440,22 @@ namespace ArcholosRu {
             bool extra=russianVoice && reactions.Checked, undo=sender==restore;
             string fps=(string)limits.Single(option=>option.Checked).Tag;
             var selected=Installer.Plugins.Where((p,i)=>plugins[i].Enabled && plugins[i].Checked).ToArray();
+            bool? compact=null;
+            if(sender==fontOnly) {
+                var reply=MessageBox.Show(this,"Изменится только архив шрифтов Train Studio. Текст, озвучка и настройки останутся прежними.\n\nУменьшить крупный шрифт меню?\n«Да» — компактный (31 пиксель, по умолчанию).\n«Нет» — обычный (35 пикселей).",
+                    "Только шрифт",MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question,MessageBoxDefaultButton.Button3);
+                if(reply==DialogResult.Cancel) return;
+                compact=reply==DialogResult.Yes;
+            }
             bool graphicsOnly=sender==graphics;
-            int choice=renderer.SelectedIndex;
+            int choice=renderer.SelectedIndex, profile=SelectedPreset();
             bool useDxvk=dxvk.Checked;
-            bool dx=graphics.Enabled;
+            bool menuOnly=sender==layout;
+            bool dx=!menuOnly && !compact.HasValue && graphics.Enabled;
+            if(!undo && !compact.HasValue && !menuOnly && preset.Enabled) {
+                if(preset.SelectedIndex==5 && recommended==0) {status.Text="Выберите профиль вручную."; return;}
+                if(profile<0 && !Installer.HasPreset(root)) {status.Text="В этой папке нет резервной копии профиля DX11."; return;}
+            }
             string prompt=Installer.OwnRenderer(root) ? "Удалить установленный программой GD3D11 и откатить русификатор?" : "Вернуть прежние файлы и настройки?";
             bool saved=Installer.HasExternalBackup(root);
             bool replaceExternal=!undo && dx && choice>0 && (saved || (Installer.HasProxy(root) && !Installer.OwnRenderer(root)));
@@ -395,18 +473,24 @@ namespace ArcholosRu {
                 "Отключить рендерер",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes) return;
             busy=true; release.Enabled=fields.Enabled=action.Enabled=restore.Enabled=false;
             download=new CancellationTokenSource();
-            if (!undo && zip==null) { action.Text="Отменить загрузку"; action.Enabled=true; }
+            if (!menuOnly && !undo && zip==null) { action.Text="Отменить загрузку"; action.Enabled=true; }
             bar.Value=0;status.Text="Проверка сборки игры…";
             try {
-                string result=graphicsOnly ? "" : await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token,fps,russianText,russianVoice));
-                if (undo) {
-                    limits[0].Checked=true;
-                    lockedReactions=false;
-                } else if(!graphicsOnly) {
-                    lockedReactions=russianVoice;
-                    if(!russianVoice) reactions.Checked=true;
-                    EnsureShortcut();
+                if(menuOnly) {
+                    bool wide=(bool)layout.Tag;
+                    await Task.Run(()=>Installer.ChangeMenu(root,wide,Report));
+                    UpdateState(); bar.Value=100;
+                    status.Text=wide ? "Новая разметка и короткие подписи включены." : "Прежняя разметка и подписи восстановлены.";
+                    return;
                 }
+                if(compact.HasValue) {
+                    var message=await Task.Run(()=>Installer.Install(root,zip,false,Report,download.Token,fontOnlyCompact:compact));
+                    UpdateState(); status.Text=message; bar.Value=100;
+                    return;
+                }
+                string result=graphicsOnly ? "" : await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token,fps,russianText,russianVoice));
+                if (undo) limits[0].Checked=true;
+                else if(!graphicsOnly) EnsureShortcut();
                 if(!graphicsOnly && !undo && (selected.Length>0 || Installer.Plugins.Any(p=>Installer.OwnPlugin(root,p)))) {
                     action.Text="Отменить загрузку плагинов";
                     action.Enabled=true;
@@ -426,9 +510,9 @@ namespace ArcholosRu {
                     bar.Value=0;
                     string prefix=graphicsOnly ? "" : "Русификатор установлен. ";
                     try {
-                        bool changed=await Task.Run(()=>Installer.ChangeRenderer(root,choice,useDxvk,Report,download.Token,replaceExternal));
+                        bool changed=await Task.Run(()=>Installer.ChangeRenderer(root,choice,useDxvk,Report,download.Token,replaceExternal,profile));
                         result=prefix+(!changed ? "Графика не изменена." : choice==0 ? (saved ? "Прежняя графика восстановлена." : "Рендерер удалён.") :
-                            "Выбрано — "+Installer.RendererNames[choice]+(useDxvk ? " с DXVK." : "."));
+                            "Выбрано — "+Installer.RendererNames[choice]+(profile>0 ? " · "+Installer.Presets[profile] : profile<0 ? " · настройки восстановлены" : "")+(useDxvk ? " с DXVK." : "."));
                     } catch(OperationCanceledException) {
                         result=prefix+"Загрузка графики отменена.";
                     } catch(Exception problem) {

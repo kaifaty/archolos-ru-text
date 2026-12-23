@@ -63,6 +63,51 @@ class Checks {
             foreach(var pair in original) Check(Sum(pair.Key)==pair.Value,"Unrestored: "+Path.GetFileName(pair.Key));
             Check(!Installer.Installed(root),"Restore folder left behind");
         };
+        Check(Installer.Recommend("NVIDIA GeForce GTX 1050 Ti",4096,1920,1080)==1 &&
+              Installer.Recommend("GeForce GTX 1660 Ti",6144,1920,1080)==2 &&
+              Installer.Recommend("AMD Radeon RX 6700 XT",12288,1920,1080)==3 &&
+              Installer.Recommend("Intel Arc A770",16384,1920,1080)==3 &&
+              Installer.Recommend("NVIDIA GeForce RTX 3080",10240,1920,1080)==4 &&
+              Installer.Recommend("NVIDIA GeForce RTX 3080",10240,3840,2160)==3 &&
+              Installer.Recommend("unknown",0,1920,1080)==0,"DX11 recommendation");
+        // Exercise the same-renderer path without downloading or launching the game.
+        string gd=Path.Combine(gameDir,"GD3D11"),userIni=Path.Combine(gd,"UserSettings.ini");
+        string worldIni=Path.Combine(gd,"ZENResources","TheChroniclesOfMyrtana","ARCHOLOS_MAINLAND.INI");
+        string receipt=Path.Combine(root,"Archolos-RU-restore-GD3D11-git-b1cf53c58.zip");
+        string proxyMarker=Path.Combine(gameDir,"ddraw.dll");
+        Directory.CreateDirectory(Path.GetDirectoryName(worldIni));
+        File.WriteAllText(proxyMarker,"test marker");
+        File.WriteAllText(receipt,"test marker");
+        string originalUser="[Display]\r\nGraphicsAPI=D3D11\r\nVSync=1\r\n[Shadows]\r\nShadowMapSize=512\r\nWorldShadowRangeScale=8.000000\r\n[General]\r\nFpsLimit=48\r\n";
+        string originalWorld="[General]\nSectionDrawRadius=2\n; keep\n";
+        File.WriteAllText(userIni,originalUser,bytes);
+        File.WriteAllText(worldIni,originalWorld,bytes);
+        Action<int> selectPreset=n=>Installer.ChangeRenderer(root,Installer.Nightly11,false,
+            delegate(int pct,string msg){Check(pct>=75,"Preset downloaded renderer");},CancellationToken.None,preset:n);
+        foreach(int n in new[]{1,2,3,4}) {
+            selectPreset(n);
+            Check(Quiet(userIni).Contains("ShadowMapSize="+new[]{0,1024,2048,4096,4096}[n]) &&
+                  Quiet(userIni).Contains("WorldShadowRangeScale=1.000000") &&
+                  Quiet(userIni).Contains("FpsLimit=48") && Quiet(userIni).Contains("VSync=1") &&
+                  Quiet(worldIni).Contains("SectionDrawRadius="+new[]{0,3,4,5,7}[n]),"DX11 preset settings");
+        }
+        try {
+            Installer.ChangeRenderer(root,Installer.Nightly11,false,delegate(int pct,string msg){
+                if(pct==100) throw new IOException("preset test");},CancellationToken.None,preset:1);
+            throw new Exception("Preset rollback not triggered");
+        } catch(IOException ex) { if(ex.Message!="preset test") throw; }
+        Check(Quiet(userIni).Contains("ShadowMapSize=4096") && Quiet(worldIni).Contains("SectionDrawRadius=7"),"Partial profile rollback");
+        selectPreset(-1);
+        Check(Quiet(userIni)==originalUser && Quiet(worldIni)==originalWorld && !Installer.HasPreset(root),"DX11 restore");
+        selectPreset(2);
+        File.WriteAllText(userIni,Quiet(userIni).Replace("VSync=1","VSync=0").Replace("ShadowMapSize=2048","ShadowMapSize=1024"),bytes);
+        Installer.ChangeRenderer(root,Installer.Nightly12,false,delegate{},CancellationToken.None);
+        Check(!Installer.HasPreset(root) && Quiet(userIni).Contains("VSync=0") && Quiet(userIni).Contains("ShadowMapSize=1024") &&
+              Quiet(userIni).Contains("GraphicsAPI=D3D12") && Quiet(worldIni)==originalWorld,"Lost F11 edits going to DX12");
+        foreach(string path in new[]{receipt,proxyMarker,userIni,worldIni,Path.Combine(root,"Archolos-RU-restore-GraphicsAPI.ini")})
+            File.Move(path,Path.Combine(scratch,Path.GetFileName(path)));
+        assertClean();
+        Console.WriteLine("PASS DX11 automatic selection, four presets, rollback, F11 edits, DX12 transition");
         string correct=File.ReadAllText(manifest);
         string link="https://github.com/kaifaty/archolos-ru-text/releases/tag/";
         Check(!Installer.NewerRelease(link+Installer.Tag) && !Installer.NewerRelease(link+"v2.0.1.27583160.2") &&
@@ -128,6 +173,22 @@ class Checks {
             Check(original.All(p=>Sum(p.Key)==p.Value),"Files changed on cancellation");
             Console.WriteLine("PASS cancellation before deployment. Resuming download.");
         }
+        if(zip!=null) {
+            File.Move(font,Path.Combine(scratch,"saved-foreign.vdf"));
+            original.Remove(font);
+            Installer.Install(root,zip,false,delegate{},fontOnlyCompact:true);
+            Check(Installer.FontStatus(root).Contains("компактный") && original.All(x=>Sum(x.Key)==x.Value) &&
+                  !File.Exists(Path.Combine(data,"Archolos_RU_Text.mod")),"Font-only install touched game files");
+            Installer.Install(root,zip,false,delegate{},fontOnlyCompact:false);
+            Check(Sum(font)==Installer.Assets[Path.GetFileName(font)],"Regular font not restored");
+            Installer.Install(root,zip,false,delegate{},russianVoice:false);
+            Check(Sum(font)==Installer.Assets[Path.GetFileName(font)] && Quiet(sys).Contains("Language = RUS") && Quiet(ini).Contains("subTitles=1"),"Settings after font-only install");
+            Installer.Restore(root,delegate{});
+            assertClean();
+            File.Move(Path.Combine(scratch,"saved-foreign.vdf"),font);
+            original.Add(font,Sum(font));
+            Console.WriteLine("PASS compact font only, regular font, promotion to Russian text and full rollback");
+        }
         string russian=correct+"\"language\" \"russian\"\r\n";
         File.WriteAllText(manifest,russian);
         Installer.Validate(root,false);
@@ -141,7 +202,11 @@ class Checks {
             if(i>=last+5) {last=i;Console.WriteLine(i+"% "+msg.Replace("\n"," "));}
         });
         Check(Installer.Installed(root),"No journal");
-        foreach(var asset in Installer.Assets) Check(Sum(Path.Combine(data,asset.Key))==asset.Value,"Incorrect asset "+asset.Key);
+        foreach(var asset in Installer.Assets) {
+            string expected=asset.Key==Path.GetFileName(font) ? Installer.CompactFont :
+                asset.Key=="Archolos_RU_Text.mod" ? Installer.WideMenu : asset.Value;
+            Check(Sum(Path.Combine(data,asset.Key))==expected,"Incorrect asset "+asset.Key);
+        }
         Check(Quiet(sys).Contains("Language = RUS"),"Language");
         Check(Regex.IsMatch(Quiet(sys),@"(?im)^FPS_Limit[ \t]*=[ \t]*60\b"),"Default limit");
         foreach (var value in new[]{"subTitles=1","subTitlesPlayer=1","subTitlesNoise=1","soundEnabled=1","speechVolume=0.500"}) Check(Quiet(ini).Contains(value),"Missing "+value);
@@ -165,20 +230,33 @@ class Checks {
         var stamp=File.GetLastWriteTimeUtc(voice);
         File.AppendAllText(ini,"\r\n;kept-after-game-launch\r\n",bytes);
         string edited=Sum(ini);
-        Installer.Install(root,null,false,delegate(int i,string msg){Check(i==0,"Unnecessary download or write");});
+        Installer.Install(root,null,true,delegate(int i,string msg){Check(i==0,"Unnecessary download or write");});
         Check(Sum(journal)==initial && File.Exists(Path.Combine(data,Installer.Reactions)),"Unnecessary reinstall");
-        File.Move(font,Path.Combine(scratch,"saved-font.vdf"));
         string reactions=Path.Combine(data,Installer.Reactions);
+        string inactive=Path.Combine(Installer.Backup(root),Installer.Reactions+".off");
+        bool textOn,voiceOn,extraOn;
+        Action<int,string> onlyReactions=delegate(int pct,string msg){
+            Check(pct==0 || (pct>=82 && msg.Contains(Installer.Reactions)),"Unexpected download or unrelated change");
+        };
+        Installer.Install(root,null,false,onlyReactions);
+        Installer.ReadLanguages(root,out textOn,out voiceOn,out extraOn);
+        Check(textOn && voiceOn && !extraOn && !File.Exists(reactions) && Sum(inactive)==Installer.Assets[Installer.Reactions],"Reactions still active");
+        Installer.Install(root,null,extraOn,delegate(int pct,string msg){Check(pct==0,"Disabled reactions reinstalled");});
+        Installer.Install(root,null,true,onlyReactions);
+        Installer.ReadLanguages(root,out textOn,out voiceOn,out extraOn);
+        Check(extraOn && !File.Exists(inactive) && Sum(reactions)==Installer.Assets[Installer.Reactions] && Sum(journal)==initial,"Reactions not restored");
+        Console.WriteLine("PASS reactions disabled, remembered and re-enabled without changing dialogue or downloading");
+        File.Move(font,Path.Combine(scratch,"saved-font.vdf"));
         File.Move(reactions,Path.Combine(scratch,"saved-reactions.vdf"));
         bool interrupted=false;
         try {
-            Installer.Install(root,zip,false,delegate(int i,string msg){
+            Installer.Install(root,zip,true,delegate(int i,string msg){
                 if(i>82){ interrupted=true; throw new IOException("test update failure"); }
             });
         } catch(IOException) { if(!interrupted) throw; }
         Check(interrupted && !File.Exists(font) && !File.Exists(reactions) && Sum(journal)==initial,"Failed update not rolled back");
-        Installer.Install(root,zip,false,delegate{});
-        Check(Sum(font)==Installer.Assets[Path.GetFileName(font)] && Sum(reactions)==Installer.Assets[Installer.Reactions],"Missing files not repaired");
+        Installer.Install(root,zip,true,delegate{});
+        Check(Sum(font)==Installer.CompactFont && Sum(reactions)==Installer.Assets[Installer.Reactions],"Missing files not repaired");
         Check(File.GetLastWriteTimeUtc(voice)==stamp && Sum(ini)==edited && Sum(journal)==initial &&
               Sum(Path.Combine(Installer.Backup(root),Path.GetFileName(font)+".old"))==originalFont,"Modified previous installation");
         Console.WriteLine("PASS no-op, interrupted update, repair, original backup, settings and unchanged voice");
@@ -402,9 +480,24 @@ class Checks {
         }
         Console.WriteLine("PASS 60, 90, 120 and uncapped, settings-only updates");
         string protectedPath=Path.Combine(data,"Archolos_RU_Text.mod");
-        bool textOn,voiceOn,extraOn;
         Installer.ReadLanguages(root,out textOn,out voiceOn,out extraOn);
         Check(textOn && voiceOn && extraOn,"Previous full install not recognized");
+        if(zip!=null) {
+            Installer.Install(root,zip,false,delegate{},fontOnlyCompact:true);
+            Check(Installer.FontStatus(root).Contains("компактный") && File.Exists(reactions) &&
+                  Installer.FrameLimit(root)=="0" && File.GetLastWriteTimeUtc(voice)==stamp,"Font changed voice or settings");
+        }
+        string originalMenu=Installer.Assets["Archolos_RU_Text.mod"];
+        if(zip!=null) {
+            Installer.ChangeMenu(root,false,delegate{});
+            Installer.Install(root,null,true,delegate(int pct,string msg){Check(pct==0,"Menu rollback lost");},fps:"0");
+            Check(Sum(protectedPath)==originalMenu,"Original menu lost");
+            Installer.Install(root,null,true,delegate{},fps:"0",russianText:false);
+            Installer.Install(root,null,true,delegate{},fps:"0");
+            Check(Sum(protectedPath)==originalMenu,"Rollback lost on language switch");
+            Installer.ChangeMenu(root,true,delegate{});
+            Check(Installer.MenuLayout(root)==true && Sum(protectedPath)==Installer.WideMenu,"Menu patch");
+        }
         string beforeSwitch=Sum(journal);
         bool switchFault=false;
         try {
@@ -423,7 +516,14 @@ class Checks {
         Check(File.Exists(voice) && File.Exists(reactions) && !File.Exists(protectedPath),"Standalone Russian speech");
         Installer.Install(root,null,true,delegate{},fps:"0");
         Check(File.GetLastWriteTimeUtc(voice)==stamp && Quiet(sys).Contains("Language = RUS") && Sum(ini)==edited,"Local switch lost prior settings");
+        if(zip!=null) Check(Installer.FontStatus(root).Contains("компактный"),"Font selection lost");
         Console.WriteLine("PASS independent text and voice, interrupted switch, reactivation without downloading");
+        if(zip!=null) {
+            Check(Sum(protectedPath)==Installer.WideMenu,"Menu selection lost");
+            Installer.ChangeMenu(root,false,delegate{});
+            Check(Installer.MenuLayout(root)==false && Sum(protectedPath)==originalMenu,"Menu restore");
+            Console.WriteLine("PASS menu layout, language switch and byte-exact restore");
+        }
         File.AppendAllText(protectedPath,"user edit");
         try { Installer.Install(root,zip,true,delegate{}); throw new Exception("Modified file overwritten"); } catch(InvalidDataException){}
         try { Installer.Restore(root,delegate{}); throw new Exception("Modified file deleted"); } catch(InvalidDataException){}
@@ -470,7 +570,7 @@ class Checks {
         File.WriteAllText(info,product,Encoding.UTF8);
         original.Add(info,Sum(info));
         Installer.Install(root,zip,false,delegate{});
-        Check(Installer.Installed(root) && Sum(Path.Combine(data,"Archolos_RU_Text.mod"))==Installer.Assets["Archolos_RU_Text.mod"],"GOG text missing");
+        Check(Installer.Installed(root) && Sum(Path.Combine(data,"Archolos_RU_Text.mod"))==Installer.WideMenu,"GOG text missing");
         Installer.Install(root,zip,false,delegate{});
         Installer.Restore(root,delegate{});
         assertClean();
@@ -485,6 +585,12 @@ class Checks {
         Check(Installer.Installed(root) && File.Exists(protectedPath) && File.Exists(font) &&
               !File.Exists(voice) && !File.Exists(reactions),"Standalone text-only install failed");
         Installer.Install(root,null,false,delegate(int pct,string msg){Check(pct==0,"Unexpected file transfer");},russianVoice:false);
+        Installer.ChangeMenu(root,false,delegate{});
+        Installer.Install(root,null,false,delegate{},russianText:false,russianVoice:false);
+        // Simulate an older installer that parked the unmodified Russian archive.
+        File.WriteAllText(journal,File.ReadAllText(journal).Replace("\toriginal",""),Encoding.UTF8);
+        Installer.Install(root,null,false,delegate{},russianVoice:false);
+        Check(Sum(protectedPath)==Installer.WideMenu,"Parked menu not upgraded");
         Installer.Restore(root,delegate{});
         assertClean();
         Console.WriteLine("PASS standalone folder without store metadata, common scripts check, install and rollback");
