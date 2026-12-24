@@ -10,7 +10,7 @@ namespace ArcholosRu {
     internal static partial class Installer {
         const string Releases="https://github.com/kaifaty/archolos-ru-text/releases/";
         internal const string Latest=Releases+"latest";
-        internal const string Tag="v2.0.1.27583160.25";
+        internal const string Tag="v2.0.1.27583160.26";
         const string TextRelease=Releases+"download/"+Tag+"/";
         const string FontRelease=Releases+"download/v2.0.1.27583160.4/";
         const string SpeechRelease="https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.27571737/";

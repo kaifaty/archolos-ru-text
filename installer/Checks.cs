@@ -211,7 +211,7 @@ class Checks {
         Check(Regex.IsMatch(Quiet(sys),@"(?im)^FPS_Limit[ \t]*=[ \t]*60\b"),"Default limit");
         foreach (var value in new[]{"subTitles=1","subTitlesPlayer=1","subTitlesNoise=1","soundEnabled=1","speechVolume=0.500"}) Check(Quiet(ini).Contains(value),"Missing "+value);
         Check(Sum(save)==original[save] && Sum(scripts)==original[scripts],"Other files changed");
-        Console.WriteLine("PASS 8 payloads match SHA-256, settings enabled, saves and "+language+" scripts unchanged");
+        Console.WriteLine("PASS 9 payloads match SHA-256, settings enabled, saves and "+language+" scripts unchanged");
         string journal=Path.Combine(Installer.Backup(root),"plan.txt");
         string archived=Path.Combine(Installer.Backup(root),Path.GetFileName(oldVoice)+".old");
         Check(!File.Exists(oldVoice) && Sum(archived)==original[oldVoice],"Missing migration backup");
@@ -536,9 +536,9 @@ class Checks {
         Installer.Install(root,null,false,delegate{},fps:"0",voice:VoiceMode.Polish);
         Installer.ReadLanguages(root,out textOn,out voiceOn,out extraOn);
         Check(textOn && voiceOn==VoiceMode.Polish && !extraOn && File.Exists(font) && File.Exists(protectedPath),"Text-only selection");
-        Check(Installer.Assets.Keys.Where(n=>n.EndsWith(".vdf") && n!=Path.GetFileName(font)).All(n=>!File.Exists(Path.Combine(data,n))),"Russian speech still active");
+        Check(Installer.Assets.Keys.Where(n=>n.EndsWith(".vdf") && n!=Path.GetFileName(font) && n!=Installer.Maps).All(n=>!File.Exists(Path.Combine(data,n))),"Russian speech still active");
         Installer.Install(root,null,false,delegate{},fps:"0",russianText:false,voice:VoiceMode.Polish);
-        Check(!File.Exists(font) && !File.Exists(protectedPath) && Quiet(sys).Contains(english ? "Language = ENG" : "Language = POL"),"Original text not restored");
+        Check(!File.Exists(Path.Combine(data,Installer.Maps)) && !File.Exists(font) && !File.Exists(protectedPath) && Quiet(sys).Contains(english ? "Language = ENG" : "Language = POL"),"Original text not restored");
         Installer.Install(root,null,false,delegate{},fps:"0",russianText:false,voice:VoiceMode.Hybrid);
         Check(File.Exists(voice) && !File.Exists(Path.Combine(data,Installer.SyntheticSpeech)) &&
               !File.Exists(protectedPath),"Hybrid speech with original text");
@@ -546,6 +546,7 @@ class Checks {
         Installer.Install(root,null,true,delegate{},fps:"0",russianText:false);
         Check(File.Exists(Path.Combine(data,Installer.SyntheticSpeech)) && File.Exists(voice) && File.Exists(reactions) && !File.Exists(protectedPath),"Standalone Russian speech");
         Installer.Install(root,null,true,delegate{},fps:"0");
+        Check(Sum(Path.Combine(data,Installer.Maps))==Installer.Assets[Installer.Maps],"Russian maps not restored");
         Check(File.GetLastWriteTimeUtc(voice)==stamp && Quiet(sys).Contains("Language = RUS") && Sum(ini)==edited,"Local switch lost prior settings");
         if(keep.HasValue) Installer.Install(root,null,true,delegate{},fps:"0",keepBodies:!keep.Value);
         if(zip!=null) Check(Installer.FontStatus(root).Contains("компактный"),"Font selection lost");

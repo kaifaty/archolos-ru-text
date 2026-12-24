@@ -4,7 +4,6 @@ from pathlib import Path
 import struct
 import sys
 
-from PIL import Image, ImageDraw, ImageFont
 
 STYLES = {
     "FONT_DEFAULT": 18,
@@ -20,6 +19,7 @@ STYLES = {
 
 
 def make_font(face, name, height):
+    from PIL import Image, ImageDraw, ImageFont
     book = "_BOOK" in name
     highlight = name.endswith("_HI")
     if book:
@@ -66,6 +66,10 @@ def build_fonts(stamp):
     for name, height in STYLES.items():
         files[name + ".FNT"], files[name + "-C.TEX"] = make_font(face, name, height)
     files["FONT_10_BOOK-HI.FNT"] = files["FONT_10_BOOK_HI.FNT"]
+    return texture_volume(files, stamp)
+
+
+def texture_volume(files, stamp):
     directories = ("_WORK", "DATA", "TEXTURES", "_COMPILED")
     count = len(directories) + len(files)
     header = b"Local Russian text display, for personal use".ljust(256, b"\x1a")

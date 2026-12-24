@@ -17,6 +17,7 @@ namespace ArcholosRu {
     internal enum VoiceMode { Russian, Polish, Hybrid }
 
     internal static partial class Installer {
+        internal const string Maps = "Archolos_RU_Maps.vdf";
         internal const string Bundle = "Archolos-RU-Full-27583160-Train.zip";
         const string GogId = "1565201708";
         const string GogInfo = "goggame-"+GogId+".info";
@@ -41,6 +42,7 @@ namespace ArcholosRu {
             { SyntheticSpeech, "781550af61acedabda4c9acf9b5e0b3891f918102ec5897605f984fec9adb0d2" },
             { "Archolos_RU_VoXtream3_Reactions_27571737.vdf", "c395ecd078e0c4d06e9c1c59965882de9644bb28001996f4a488150d67bd2c33" },
             { "Archolos_RU_Text.mod", "11e009b10a37bddcfadc71ab7cbb0672d15f7122ec99ade210db6b48c329ba8e" },
+            { Maps, "a18164e882594e6b6c6e31160fdcfb05a5b5f86586dfa97d68e8f02fcaf25a22" },
             { FontName, "b76f78ce224c946bbe36f4ad8778f8ccb873179a743df0a2be06c384ee669dfb" },
         };
         static readonly string[] Settings = { "Gothic.ini", "SystemPack.ini" };
@@ -498,7 +500,7 @@ namespace ArcholosRu {
             foreach (var asset in Assets) {
                 string name=asset.Key;
                 if(fontOnly && name!=FontName) continue;
-                bool wanted=name==TextArchive || name==FontName ? russianText :
+                bool wanted=name==TextArchive || name==FontName || name==Maps ? russianText :
                             name==SyntheticSpeech ? voice==VoiceMode.Russian :
                             name==Reactions ? voice==VoiceMode.Russian && reactions :
                             voice!=VoiceMode.Polish;
@@ -549,7 +551,7 @@ namespace ArcholosRu {
                     Require(previous.Any(a=>a[0]==name && a[2]==before),
                             "После установки изменился " + name + ". Для обновления переместите этот файл из Data в отдельную папку.");
                 var row=AssetRow(name,before,expected,original);
-                if(name==TextArchive ? CurrentText(before) : before==asset.Value && name==FontName) local.Add(row);
+                if(name==Maps || (name==TextArchive ? CurrentText(before) : before==asset.Value && name==FontName)) local.Add(row);
                 else plan.Add(row);
             }
             var legacy=new List<string[]>();
@@ -594,8 +596,17 @@ namespace ArcholosRu {
                         File.Move(Cached(cache,row[0]),Path.Combine(staging,row[0]+".new"));
                     if (!Directory.EnumerateFileSystemEntries(cache).Any()) Directory.Delete(cache);
                 }
-                foreach(var item in local)
-                    File.Copy(item[1]=="-" ? Disabled(backup,item[0]) : Target(root,item[0]),Path.Combine(staging,item[0]+".new"));
+                foreach(var item in local) {
+                    var path=Path.Combine(staging,item[0]+".new");
+                    if(item[0]==Maps) {
+                        using(var source=typeof(Installer).Assembly.GetManifestResourceStream(Maps))
+                        using(var output=File.Create(path)) {
+                            Require(source!=null,"В установщике отсутствуют карты Архолоса.");
+                            source.CopyTo(output);
+                        }
+                        Require(Hash(path)==Assets[Maps],"Повреждены карты Архолоса. Скачайте установщик заново.");
+                    } else File.Copy(item[1]=="-" ? Disabled(backup,item[0]) : Target(root,item[0]),path);
+                }
                 plan.AddRange(local);
                 if(plan.Any(row=>row[0]==FontName && row[2]==CompactFont))
                     CompactMenu(Path.Combine(staging,FontName+".new"));
