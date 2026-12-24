@@ -8,6 +8,35 @@ using System.Collections.Generic;
 namespace ArcholosRu {
     internal static partial class Installer {
         internal const string WideMenu="bfba7e5ba58ce675e0c1e9ba44d3815463a131c8b67393b765192ecbe05e7e4b";
+        const string ManaOriginal="789acf930bbdcd5c630b04f8ac22b899972b4168807beea16947973d2ed12417";
+        const string ManaWide="3acd376c5881c9efbf550e391e7b4a9d51f647cffc31414e9e3a5c9c81ad6762";
+        static bool HasMana(string hash) { return hash==ManaOriginal || hash==ManaWide; }
+        static bool IsWide(string hash) { return hash==WideMenu || hash==ManaWide; }
+        static bool CurrentText(string hash) { return hash==Assets[TextArchive] || hash==WideMenu || HasMana(hash); }
+        static string TextHash(bool wide,bool mana) {
+            return mana ? (wide ? ManaWide : ManaOriginal) : (wide ? WideMenu : Assets[TextArchive]);
+        }
+        internal static bool AlwaysMana(string root) {
+            if(!Installed(root)) return false;
+            var row=ReadPlan(Backup(root)).SingleOrDefault(a=>a[0]==TextArchive);
+            return row!=null && HasMana(row[2]=="-" ? Hash(Disabled(Backup(root),TextArchive)) : row[2]);
+        }
+        // Only edit a staged copy of a known translation. In C_CANSHOWMANABAR
+        // change the final return FALSE (11737) to TRUE (11736). No save variables change.
+        static void SetTextOptions(string file,string expected) {
+            string current=Hash(file);
+            Require(CurrentText(current) && CurrentText(expected),"Сначала обновите русский текст.");
+            if(HasMana(current)!=HasMana(expected)) {
+                using(var stream=File.Open(file,FileMode.Open,FileAccess.ReadWrite,FileShare.None)) {
+                    stream.Position=37397701;
+                    Require(stream.ReadByte()==(HasMana(current) ? 216 : 217),"Неизвестная версия скрипта маны.");
+                    stream.Position--;
+                    stream.WriteByte((byte)(HasMana(expected) ? 216 : 217));
+                }
+            }
+            if(IsWide(current)!=IsWide(expected)) SetMenuLayout(file,IsWide(expected));
+            Require(Hash(file)==expected,"Не удалось проверить настройки русского текста.");
+        }
         const string Menu25="bf2a18d916835e6f7e72be6181570fda2d6399120c11e04d59bde210bf2e5b54";
         const string PreviousMenu="ce163915c95c23cb530189a4e477f09bd7d1b18e3937529238934e5c8889f5fd";
         const string PreviewMenu="66640ddd2c804c7b68733521625f26074b16581fae8d534af9859e966a6a99dd";
@@ -161,8 +190,6 @@ namespace ArcholosRu {
             {202922,203056,5000},{203215,203349,5000}
         };
         static void SetMenuLayout(string file,bool wide) {
-            var current=Hash(file);
-            Require(current==(wide ? Assets[TextArchive] : WideMenu),"Сначала обновите русский текст.");
             int start;
             using(var stream=File.Open(file,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
             using(var writer=new BinaryWriter(stream)) {
@@ -198,7 +225,6 @@ namespace ArcholosRu {
                     stream.Position=1004; writer.Write((int)stream.Length-start);
                 }
             }
-            Require(Hash(file)==(wide ? WideMenu : Assets[TextArchive]),"Не удалось проверить разметку меню.");
         }
         static void MenuLabels(Stream stream,BinaryReader reader,BinaryWriter writer,int start,bool wide) {
             stream.Position=start;
@@ -234,7 +260,8 @@ namespace ArcholosRu {
             string backup=Backup(root), file=Target(root,TextArchive);
             var previous=ReadPlan(backup);
             var row=previous.SingleOrDefault(a=>a[0]==TextArchive);
-            string before=wide ? Assets[TextArchive] : WideMenu, after=wide ? WideMenu : Assets[TextArchive];
+            bool mana=row!=null && HasMana(row[2]);
+            string before=TextHash(!wide,mana), after=TextHash(wide,mana);
             Require(row!=null && row[2]==before && Hash(file)==before,
                     "Архив русского текста изменён или отключён. Проверьте установку.");
             Require(!File.Exists(Disabled(backup,TextArchive)) && !File.Exists(Path.Combine(backup,TextArchive+".new")) &&
@@ -246,7 +273,7 @@ namespace ArcholosRu {
             try {
                 string temp=Path.Combine(staging,TextArchive+".new");
                 File.Copy(file,temp);
-                SetMenuLayout(temp,wide);
+                SetTextOptions(temp,after);
                 CheckClosed(root);
                 Apply(root,staging,backup,new List<string[]>{AssetRow(TextArchive,before,after,!wide)},previous,
                       new Dictionary<string,string>(),progress,CancellationToken.None);
@@ -259,8 +286,8 @@ namespace ArcholosRu {
         internal static bool? MenuLayout(string root) {
             if(!Installed(root)) return null;
             foreach(var row in ReadPlan(Backup(root)))
-                if(row[0]==TextArchive && (row[2]==WideMenu || row[2]==Assets[TextArchive]))
-                    return row[2]!=Assets[TextArchive];
+                if(row[0]==TextArchive && CurrentText(row[2]))
+                    return IsWide(row[2]);
             return null;
         }
     }

@@ -493,6 +493,17 @@ class Checks {
             Installer.ChangeMenu(root,false,delegate{});
             Installer.Install(root,null,true,delegate(int pct,string msg){Check(pct==0,"Menu rollback lost");},fps:"0");
             Check(Sum(protectedPath)==originalMenu,"Original menu lost");
+            Installer.Install(root,null,true,delegate{},fps:"0",alwaysMana:true);
+            Check(Installer.AlwaysMana(root) && Installer.MenuLayout(root)==false,"Mana without wide menu");
+            Installer.ChangeMenu(root,true,delegate{});
+            Check(Installer.AlwaysMana(root) && Installer.MenuLayout(root)==true,"Mana with wide menu");
+            Installer.Install(root,null,true,delegate{},fps:"0",russianText:false);
+            Installer.Install(root,null,true,delegate{},fps:"0");
+            Check(Installer.AlwaysMana(root),"Mana after language switch");
+            Installer.Install(root,null,true,delegate{},fps:"0",alwaysMana:false);
+            Check(Sum(protectedPath)==Installer.WideMenu && File.GetLastWriteTimeUtc(voice)==stamp,"Mana restore");
+            Installer.ChangeMenu(root,false,delegate{});
+            Console.WriteLine("PASS mana, both layouts, language switch and byte-exact restore");
             Installer.Install(root,null,true,delegate{},fps:"0",russianText:false);
             Installer.Install(root,null,true,delegate{},fps:"0");
             Check(Sum(protectedPath)==originalMenu,"Rollback lost on language switch");

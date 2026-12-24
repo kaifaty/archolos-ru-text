@@ -8,7 +8,7 @@ using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
 [assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0.")]
-[assembly: AssemblyVersion("2.0.1.26")]
+[assembly: AssemblyVersion("2.0.1.27")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
@@ -27,6 +27,7 @@ namespace ArcholosRu {
         readonly Label gpu=new Label {AutoEllipsis=true};
         readonly ToolTip pluginTips=new ToolTip {AutoPopDelay=12000};
         readonly CheckBox[] plugins=Installer.Plugins.Select(p=>new CheckBox()).ToArray();
+        readonly CheckBox mana=new CheckBox {Text="Всегда показывать полоску маны",Enabled=false};
         readonly RadioButton[] limits=Installer.FrameLimits.Select(f=>new RadioButton {
             Text=f=="0" ? "Без ограничений" : f, Tag=f, AutoSize=true
         }).ToArray();
@@ -85,7 +86,8 @@ namespace ArcholosRu {
             AutoScaleDimensions=new SizeF(96,96);
             AutoScaleMode=AutoScaleMode.Dpi;
             const int languages=36, shift=90+languages;
-            int extraHeight=72+26*((plugins.Length+1)/2)+25+48+shift;
+            const int manaHeight=26;
+            int extraHeight=manaHeight+72+26*((plugins.Length+1)/2)+25+48+shift;
             FormBorderStyle=FormBorderStyle.FixedDialog; MaximizeBox=false;
             AutoScroll=true;
             ClientSize=new Size(650,513+extraHeight);
@@ -182,9 +184,12 @@ namespace ArcholosRu {
                     "Выше 60 FPS возможны сбои физики, анимаций и подъёма на уступы.";
             };
             limits[0].Checked=true;
-            Note(fields,"Плагины Union  ·  снимите флажок для удаления",0,242+shift,582,23,new Font(Font,FontStyle.Bold),Ink);
+            mana.SetBounds(0,242+shift,580,25);
+            fields.Controls.Add(mana);
+            pluginTips.SetToolTip(mana,"Доступно с русским текстом. Нажмите основную кнопку установки или обновления.");
+            Note(fields,"Плагины Union  ·  снимите флажок для удаления",0,242+shift+manaHeight,582,23,new Font(Font,FontStyle.Bold),Ink);
             for(int i=0;i<plugins.Length;i++) {
-                plugins[i].SetBounds((i%2)*295,266+shift+(i/2)*26,290,25);
+                plugins[i].SetBounds((i%2)*295,266+shift+manaHeight+(i/2)*26,290,25);
                 fields.Controls.Add(plugins[i]);
             }
             fontState.SetBounds(0,135+extraHeight,398,26); fields.Controls.Add(fontState);
@@ -262,6 +267,7 @@ namespace ArcholosRu {
             if(restart) Close();
         }
         async void SelectGame() {
+            mana.Enabled=mana.Checked=false;
             limits[0].Checked=true;
             textLanguage.SelectedIndex=0;
             if(textLanguage.Items.Count>1) textLanguage.Items.RemoveAt(1);
@@ -277,15 +283,21 @@ namespace ArcholosRu {
             action.Enabled=false;
             try {
                 string limit="60";
+                bool showMana=false;
                 bool text=true,extra=true;
                 VoiceMode voice=VoiceMode.Russian;
                 bool selected=await Task.Run(()=> {
                     Installer.Validate(root,false);
+                    showMana=Installer.AlwaysMana(root);
                     if (!Installer.Installed(root)) return false;
                     limit=Installer.FrameLimit(root);
                     Installer.ReadLanguages(root,out text,out voice,out extra);
                     return true;
                 });
+                if(!IsDisposed && !busy && root==game.Text) {
+                    mana.Checked=showMana;
+                    mana.Enabled=textLanguage.SelectedIndex==0;
+                }
                 if (selected && !IsDisposed && !busy && root==game.Text) {
                     textLanguage.SelectedIndex=text || language==null ? 0 : 1;
                     voiceLanguage.SelectedIndex=(int)voice;
@@ -416,6 +428,7 @@ namespace ArcholosRu {
         void UpdateStatus() {
             var voice=(VoiceMode)voiceLanguage.SelectedIndex;
             bool russian=textLanguage.SelectedIndex==0;
+            mana.Enabled=russian;
             reactions.Visible=voice==VoiceMode.Russian;
             bool installed=game.TextLength>0 && Installer.Installed(game.Text);
             action.Text=installed ? "Проверить и обновить" : russian ? "Установить русский язык" : "Применить настройки";
@@ -442,6 +455,7 @@ namespace ArcholosRu {
             bool russianText=textLanguage.SelectedIndex==0;
             var voice=(VoiceMode)voiceLanguage.SelectedIndex;
             bool extra=voice==VoiceMode.Russian && reactions.Checked, undo=sender==restore;
+            bool? showMana=mana.Enabled ? (bool?)mana.Checked : null;
             string fps=(string)limits.Single(option=>option.Checked).Tag;
             var selected=Installer.Plugins.Where((p,i)=>plugins[i].Enabled && plugins[i].Checked).ToArray();
             bool? compact=null;
@@ -492,8 +506,11 @@ namespace ArcholosRu {
                     UpdateState(); status.Text=message; bar.Value=100;
                     return;
                 }
-                string result=graphicsOnly ? "" : await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token,fps,russianText,voice));
-                if (undo) limits[0].Checked=true;
+                string result=graphicsOnly ? "" : await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token,fps,russianText,voice,alwaysMana:showMana));
+                if (undo) {
+                    limits[0].Checked=true;
+                    mana.Checked=false;
+                }
                 else if(!graphicsOnly) EnsureShortcut();
                 if(!graphicsOnly && !undo && (selected.Length>0 || Installer.Plugins.Any(p=>Installer.OwnPlugin(root,p)))) {
                     action.Text="Отменить загрузку плагинов";

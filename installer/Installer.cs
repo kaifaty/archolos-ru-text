@@ -333,7 +333,7 @@ namespace ArcholosRu {
             if(name==KeyPatch) return hash==KeyPatchHash;
             return Assets[name]==hash || (name==SyntheticSpeech && hash==Speech25) ||
                    (name==FontName && (hash==CompactFont || PreviousFont(hash))) ||
-                   (name=="Archolos_RU_Text.mod" && (hash==Text25 || hash==Menu25 || hash==WideMenu || hash==PreviousMenu || hash==PreviewMenu || hash==LegacyTextHash || hash==PreviousTextHash || hash==AstraTextHash));
+                   (name=="Archolos_RU_Text.mod" && (hash==Text25 || hash==Menu25 || IsWide(hash) || hash==ManaOriginal || hash==PreviousMenu || hash==PreviewMenu || hash==LegacyTextHash || hash==PreviousTextHash || hash==AstraTextHash));
         }
         // An explicit rollback must survive updates, missing files and language switches.
         static string[] AssetRow(string name,string before,string after,bool original) {
@@ -344,7 +344,7 @@ namespace ArcholosRu {
             var plan=File.ReadAllLines(Path.Combine(backup,"plan.txt"),Encoding.UTF8).Select(l=>l.Split('\t')).ToArray();
             Require(plan.Length>0 && plan.Length<=Known.Length && plan.All(a=>
                     (a.Length==3 || (a.Length==4 && (a[0]=="SystemPack.ini" ? FrameLimits.Contains(a[3]) :
-                        (a[0]==TextArchive || a[0]==FontName) && a[3]=="original" && (a[2]=="-" || a[2]==Assets[a[0]] || (a[0]==TextArchive && a[2]==Text25))))) && Known.Contains(a[0])) &&
+                        (a[0]==TextArchive || a[0]==FontName) && a[3]=="original" && (a[2]=="-" || a[2]==Assets[a[0]] || (a[0]==TextArchive && (a[2]==Text25 || a[2]==ManaOriginal)))))) && Known.Contains(a[0])) &&
                     plan.Select(a=>a[0]).Distinct().Count()==plan.Length, "Повреждён список восстановления.");
             foreach (string name in LegacyFiles)
                 Require(!File.Exists(Path.Combine(backup,name+".old")) || plan.Any(row=>row[0]==name),
@@ -384,7 +384,7 @@ namespace ArcholosRu {
         }
         static void Apply(string root,string staging,string backup,List<string[]> plan,string[][] previous,Dictionary<string,string> switches,Action<int,string> progress,CancellationToken cancel) {
             var menu=plan.FirstOrDefault(a=>a[0]==TextArchive);
-            if(menu!=null) StageKeyLabels(root,staging,previous,plan,switches,menu[2]==WideMenu);
+            if(menu!=null) StageKeyLabels(root,staging,previous,plan,switches,IsWide(menu[2]));
             // Keep the first installation's originals. Only this update's replacements go into staging.
             bool update=previous!=null;
             var journal=update ? previous.ToList() : plan;
@@ -466,7 +466,7 @@ namespace ArcholosRu {
                 throw new IOException("Изменения отменены. " + installError.Message);
             }
         }
-        internal static string Install(string root, string zip, bool reactions, Action<int,string> progress, CancellationToken cancel=default(CancellationToken), string fps="60", bool russianText=true, VoiceMode voice=VoiceMode.Russian, bool? fontOnlyCompact=null) {
+        internal static string Install(string root, string zip, bool reactions, Action<int,string> progress, CancellationToken cancel=default(CancellationToken), string fps="60", bool russianText=true, VoiceMode voice=VoiceMode.Russian, bool? fontOnlyCompact=null, bool? alwaysMana=null) {
             bool fontOnly=fontOnlyCompact.HasValue;
             Require(FrameLimits.Contains(fps),"Выберите допустимый лимит FPS.");
             Validate(root,false);
@@ -502,7 +502,11 @@ namespace ArcholosRu {
                 string before=Hash(Target(root,name));
                 string inactive=Disabled(backup,name);
                 bool original=fontOnly ? !fontOnlyCompact.Value : prior!=null && prior.Length==4;
-                string expected=original ? asset.Value : name==TextArchive ? WideMenu : name==FontName ? CompactFont : asset.Value;
+                string expected=original ? asset.Value : name==FontName ? CompactFont : asset.Value;
+                if(name==TextArchive) {
+                    bool mana=alwaysMana ?? HasMana(before=="-" ? Hash(inactive) : before);
+                    expected=TextHash(!original,mana);
+                }
                 if(fontOnly && before!="-") Require(Released(name,before),"Неизвестный Archolos_RU_Fonts.vdf. Сохраните его отдельно перед заменой.");
                 if(File.Exists(inactive)) {
                     Require(!fontOnly,"Шрифт отключён вместе с русским текстом. Сначала включите русский текст.");
@@ -512,7 +516,7 @@ namespace ArcholosRu {
                     Require(Released(name,stored),"Изменён отключённый архив " + name + ". Сохраните его отдельно.");
                     if(stored!=expected) {
                         var replacement=AssetRow(name,"-",expected,original);
-                        if(stored==asset.Value && !original) local.Add(replacement);
+                        if(name==TextArchive ? CurrentText(stored) : stored==asset.Value && !original) local.Add(replacement);
                         else plan.Add(replacement);
                         continue;
                     }
@@ -539,7 +543,7 @@ namespace ArcholosRu {
                     Require(previous.Any(a=>a[0]==name && a[2]==before),
                             "После установки изменился " + name + ". Для обновления переместите этот файл из Data в отдельную папку.");
                 var row=AssetRow(name,before,expected,original);
-                if(before==asset.Value && (name==TextArchive || name==FontName)) local.Add(row);
+                if(name==TextArchive ? CurrentText(before) : before==asset.Value && name==FontName) local.Add(row);
                 else plan.Add(row);
             }
             var legacy=new List<string[]>();
@@ -589,8 +593,8 @@ namespace ArcholosRu {
                 plan.AddRange(local);
                 if(plan.Any(row=>row[0]==FontName && row[2]==CompactFont))
                     CompactMenu(Path.Combine(staging,FontName+".new"));
-                if(plan.Any(row=>row[0]==TextArchive && row[2]==WideMenu))
-                    SetMenuLayout(Path.Combine(staging,TextArchive+".new"),true);
+                var textRow=plan.SingleOrDefault(row=>row[0]==TextArchive);
+                if(textRow!=null) SetTextOptions(Path.Combine(staging,TextArchive+".new"),textRow[2]);
                 plan.AddRange(changes);
                 if(!fontOnly) foreach (string name in Settings) {
                     if (!configuring && name!="SystemPack.ini") continue;
