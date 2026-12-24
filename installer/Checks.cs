@@ -473,6 +473,15 @@ class Checks {
             Console.WriteLine("PASS GD3D11 SK9 download, existing renderer, conflict, partial failure, edited DLL, 1416 files, no-op and user settings");
         }
         File.AppendAllText(sys,"\r\n;keep-user-option\r\n",bytes);
+        bool? keep=Installer.KeepBodies(root);
+        if(keep.HasValue) {
+            string savedOptions=Quiet(ini);
+            Installer.Install(root,null,true,delegate{},keepBodies:!keep.Value);
+            Check(Installer.KeepBodies(root)==!keep.Value,"Loot option");
+            Installer.Install(root,null,true,delegate{},keepBodies:keep);
+            Check(Quiet(ini)==savedOptions,"Loot option restore");
+            Console.WriteLine("PASS corpse option and byte-exact toggle");
+        }
         foreach (var fps in new[]{"90","120","0"}) {
             Installer.Install(root,null,true,delegate(int pct,string msg){
                 Check(pct==0 || msg.Contains("SystemPack.ini"),"Unexpected file transfer");
@@ -538,6 +547,7 @@ class Checks {
         Check(File.Exists(Path.Combine(data,Installer.SyntheticSpeech)) && File.Exists(voice) && File.Exists(reactions) && !File.Exists(protectedPath),"Standalone Russian speech");
         Installer.Install(root,null,true,delegate{},fps:"0");
         Check(File.GetLastWriteTimeUtc(voice)==stamp && Quiet(sys).Contains("Language = RUS") && Sum(ini)==edited,"Local switch lost prior settings");
+        if(keep.HasValue) Installer.Install(root,null,true,delegate{},fps:"0",keepBodies:!keep.Value);
         if(zip!=null) Check(Installer.FontStatus(root).Contains("компактный"),"Font selection lost");
         Console.WriteLine("PASS independent text and voice, interrupted switch, reactivation without downloading");
         if(zip!=null) {

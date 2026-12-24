@@ -255,6 +255,11 @@ namespace ArcholosRu {
             var limit=Field(ReadIni(Target(root,"SystemPack.ini")),"PARAMETERS","FPS_Limit");
             return limit!=null && FrameLimits.Contains(limit.Value) ? limit.Value : "60";
         }
+        const string LootKey="spawnRemoveNpcOnlyIfEmpty";
+        internal static bool? KeepBodies(string root) {
+            var key=Field(ReadIni(Target(root,"Gothic.ini")),"GAME",LootKey);
+            return key==null || (key.Value!="0" && key.Value!="1") ? (bool?)null : key.Value=="1";
+        }
         static string SetLimit(string text,string value,string expected=null) {
             var limit=Field(text,"PARAMETERS","FPS_Limit");
             if (expected!=null && (limit==null || expected!=limit.Value)) return text;
@@ -344,6 +349,7 @@ namespace ArcholosRu {
             var plan=File.ReadAllLines(Path.Combine(backup,"plan.txt"),Encoding.UTF8).Select(l=>l.Split('\t')).ToArray();
             Require(plan.Length>0 && plan.Length<=Known.Length && plan.All(a=>
                     (a.Length==3 || (a.Length==4 && (a[0]=="SystemPack.ini" ? FrameLimits.Contains(a[3]) :
+                        a[0]=="Gothic.ini" ? (a[3]=="0" || a[3]=="1") :
                         (a[0]==TextArchive || a[0]==FontName) && a[3]=="original" && (a[2]=="-" || a[2]==Assets[a[0]] || (a[0]==TextArchive && (a[2]==Text25 || a[2]==ManaOriginal)))))) && Known.Contains(a[0])) &&
                     plan.Select(a=>a[0]).Distinct().Count()==plan.Length, "Повреждён список восстановления.");
             foreach (string name in LegacyFiles)
@@ -466,7 +472,7 @@ namespace ArcholosRu {
                 throw new IOException("Изменения отменены. " + installError.Message);
             }
         }
-        internal static string Install(string root, string zip, bool reactions, Action<int,string> progress, CancellationToken cancel=default(CancellationToken), string fps="60", bool russianText=true, VoiceMode voice=VoiceMode.Russian, bool? fontOnlyCompact=null, bool? alwaysMana=null) {
+        internal static string Install(string root, string zip, bool reactions, Action<int,string> progress, CancellationToken cancel=default(CancellationToken), string fps="60", bool russianText=true, VoiceMode voice=VoiceMode.Russian, bool? fontOnlyCompact=null, bool? alwaysMana=null, bool? keepBodies=null) {
             bool fontOnly=fontOnlyCompact.HasValue;
             Require(FrameLimits.Contains(fps),"Выберите допустимый лимит FPS.");
             Validate(root,false);
@@ -597,7 +603,8 @@ namespace ArcholosRu {
                 if(textRow!=null) SetTextOptions(Path.Combine(staging,TextArchive+".new"),textRow[2]);
                 plan.AddRange(changes);
                 if(!fontOnly) foreach (string name in Settings) {
-                    if (!configuring && name!="SystemPack.ini") continue;
+                    if (!configuring && name!="SystemPack.ini" && !keepBodies.HasValue) continue;
+                    string loot=null;
                     string dest=Target(root,name), scratch=Path.Combine(staging,name+".new");
                     string before=Hash(dest), raw=ReadIni(dest), changed=!configuring ? raw : Config(name,raw,null,language);
                     if (name=="SystemPack.ini") {
@@ -607,10 +614,20 @@ namespace ArcholosRu {
                             changed=changed.Remove(key.Index,key.Length).Insert(key.Index,language);
                         }
                         changed=SetLimit(changed,fps);
+                    } else if(keepBodies.HasValue) {
+                        var key=Field(changed,"GAME",LootKey);
+                        Require(key!=null && (key.Value=="0" || key.Value=="1"),"Проверьте "+LootKey+" в разделе [GAME] файла Gothic.ini.");
+                        string next=keepBodies.Value ? "1" : "0";
+                        if(key.Value!=next) {
+                            var prior=update ? previous.FirstOrDefault(row=>row[0]==name && row.Length==4) : null;
+                            if(prior==null || prior[3]!=key.Value) loot=next;
+                            changed=changed.Remove(key.Index,key.Length).Insert(key.Index,next);
+                        }
                     }
                     if (changed==raw) continue;
                     File.WriteAllBytes(scratch,ByteText.GetBytes(changed));
-                    plan.Add(name=="SystemPack.ini" ? new[]{name,before,Hash(scratch),fps} : new[]{name,before,Hash(scratch)});
+                    plan.Add(name=="SystemPack.ini" ? new[]{name,before,Hash(scratch),fps} :
+                        loot!=null ? new[]{name,before,Hash(scratch),loot} : new[]{name,before,Hash(scratch)});
                 }
                 // Move originals only after all replacement files have been verified.
                 plan.InsertRange(0,legacy);
@@ -645,7 +662,7 @@ namespace ArcholosRu {
                 string name=plan[i][0], before=plan[i][1], after=plan[i][2];
                 string file=Target(root,name), old=Path.Combine(backup,name+".old");
                 bool ini=Settings.Contains(name);
-                string fps=plan[i].Length==4 ? plan[i][3] : null;
+                string setting=ini && plan[i].Length==4 ? plan[i][3] : null;
                 progress(i*70/plan.Length,"Проверка  ·  " + name);
                 if(Assets.ContainsKey(name)) {
                     string inactive=Disabled(backup,name);
@@ -675,12 +692,16 @@ namespace ArcholosRu {
                     if(before=="-") { File.Delete(file); return; }
                     string undo=Path.Combine(backup,name+".undo");
                     if (File.Exists(undo)) File.Delete(undo); // Uncommitted copy from a previous restore attempt.
-                    if (ini && (current!=after || fps!=null) && current!="-") {
+                    if (ini && (current!=after || setting!=null || name=="Gothic.ini") && current!="-") {
                         string live=ReadIni(file), original=ReadIni(old);
                         string edited=Config(name,live,original,Active(plan,TextArchive) ? "RUS" : BaseLanguage(root));
-                        if (fps!=null) {
+                        if (setting!=null && name=="SystemPack.ini") {
                             var saved=Field(original,"PARAMETERS","FPS_Limit");
-                            if (saved!=null) edited=SetLimit(edited,saved.Value,fps);
+                            if (saved!=null) edited=SetLimit(edited,saved.Value,setting);
+                        } else if(setting!=null && name=="Gothic.ini") {
+                            var key=Field(edited,"GAME",LootKey);
+                            if(key!=null && key.Value==setting)
+                                edited=edited.Remove(key.Index,key.Length).Insert(key.Index,setting=="1" ? "0" : "1");
                         }
                         if (live==edited) return;
                         using(var f=new FileStream(undo,FileMode.CreateNew,FileAccess.Write)) {

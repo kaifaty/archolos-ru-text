@@ -8,7 +8,7 @@ using System.Threading;
 using System.Reflection;
 [assembly: AssemblyTitle("Архолос • Русификатор 2.0.1")]
 [assembly: AssemblyDescription("Русский текст, шрифт Train Studio и озвучка для «Архолоса» 2.0.")]
-[assembly: AssemblyVersion("2.0.1.27")]
+[assembly: AssemblyVersion("2.0.1.28")]
 
 namespace ArcholosRu {
     sealed class Window : Form {
@@ -27,6 +27,7 @@ namespace ArcholosRu {
         readonly Label gpu=new Label {AutoEllipsis=true};
         readonly ToolTip pluginTips=new ToolTip {AutoPopDelay=12000};
         readonly CheckBox[] plugins=Installer.Plugins.Select(p=>new CheckBox()).ToArray();
+        readonly CheckBox bodies=new CheckBox {Text="Сохранять тела с добычей",Enabled=false};
         readonly CheckBox mana=new CheckBox {Text="Всегда показывать полоску маны",Enabled=false};
         readonly RadioButton[] limits=Installer.FrameLimits.Select(f=>new RadioButton {
             Text=f=="0" ? "Без ограничений" : f, Tag=f, AutoSize=true
@@ -184,7 +185,10 @@ namespace ArcholosRu {
                     "Выше 60 FPS возможны сбои физики, анимаций и подъёма на уступы.";
             };
             limits[0].Checked=true;
-            mana.SetBounds(0,242+shift,580,25);
+            mana.SetBounds(0,242+shift,292,25);
+            bodies.SetBounds(295,242+shift,290,25);
+            fields.Controls.Add(bodies);
+            pluginTips.SetToolTip(bodies,"Когда вы уходите далеко, тела с добычей остаются. Пустые тела могут исчезать. Сюжетные события могут убрать любые тела.");
             fields.Controls.Add(mana);
             pluginTips.SetToolTip(mana,"Доступно с русским текстом. Нажмите основную кнопку установки или обновления.");
             Note(fields,"Плагины Union  ·  снимите флажок для удаления",0,242+shift+manaHeight,582,23,new Font(Font,FontStyle.Bold),Ink);
@@ -268,6 +272,7 @@ namespace ArcholosRu {
         }
         async void SelectGame() {
             mana.Enabled=mana.Checked=false;
+            bodies.Enabled=bodies.Checked=false;
             limits[0].Checked=true;
             textLanguage.SelectedIndex=0;
             if(textLanguage.Items.Count>1) textLanguage.Items.RemoveAt(1);
@@ -284,10 +289,12 @@ namespace ArcholosRu {
             try {
                 string limit="60";
                 bool showMana=false;
+                bool? keepBodies=null;
                 bool text=true,extra=true;
                 VoiceMode voice=VoiceMode.Russian;
                 bool selected=await Task.Run(()=> {
                     Installer.Validate(root,false);
+                    keepBodies=Installer.KeepBodies(root);
                     showMana=Installer.AlwaysMana(root);
                     if (!Installer.Installed(root)) return false;
                     limit=Installer.FrameLimit(root);
@@ -295,6 +302,8 @@ namespace ArcholosRu {
                     return true;
                 });
                 if(!IsDisposed && !busy && root==game.Text) {
+                    bodies.Checked=keepBodies==true;
+                    bodies.Enabled=keepBodies.HasValue;
                     mana.Checked=showMana;
                     mana.Enabled=textLanguage.SelectedIndex==0;
                 }
@@ -455,6 +464,7 @@ namespace ArcholosRu {
             bool russianText=textLanguage.SelectedIndex==0;
             var voice=(VoiceMode)voiceLanguage.SelectedIndex;
             bool extra=voice==VoiceMode.Russian && reactions.Checked, undo=sender==restore;
+            bool? keepBodies=bodies.Enabled ? (bool?)bodies.Checked : null;
             bool? showMana=mana.Enabled ? (bool?)mana.Checked : null;
             string fps=(string)limits.Single(option=>option.Checked).Tag;
             var selected=Installer.Plugins.Where((p,i)=>plugins[i].Enabled && plugins[i].Checked).ToArray();
@@ -506,10 +516,11 @@ namespace ArcholosRu {
                     UpdateState(); status.Text=message; bar.Value=100;
                     return;
                 }
-                string result=graphicsOnly ? "" : await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token,fps,russianText,voice,alwaysMana:showMana));
+                string result=graphicsOnly ? "" : await Task.Run(()=>undo ? Installer.Restore(root,Report) : Installer.Install(root,zip,extra,Report,download.Token,fps,russianText,voice,alwaysMana:showMana,keepBodies:keepBodies));
                 if (undo) {
                     limits[0].Checked=true;
                     mana.Checked=false;
+                    bodies.Checked=Installer.KeepBodies(root)==true;
                 }
                 else if(!graphicsOnly) EnsureShortcut();
                 if(!graphicsOnly && !undo && (selected.Length>0 || Installer.Plugins.Any(p=>Installer.OwnPlugin(root,p)))) {
