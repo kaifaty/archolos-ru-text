@@ -7,7 +7,8 @@ using System.Collections.Generic;
 
 namespace ArcholosRu {
     internal static partial class Installer {
-        internal const string WideMenu="bf2a18d916835e6f7e72be6181570fda2d6399120c11e04d59bde210bf2e5b54";
+        internal const string WideMenu="bfba7e5ba58ce675e0c1e9ba44d3815463a131c8b67393b765192ecbe05e7e4b";
+        const string Menu25="bf2a18d916835e6f7e72be6181570fda2d6399120c11e04d59bde210bf2e5b54";
         const string PreviousMenu="ce163915c95c23cb530189a4e477f09bd7d1b18e3937529238934e5c8889f5fd";
         const string PreviewMenu="66640ddd2c804c7b68733521625f26074b16581fae8d534af9859e966a6a99dd";
 
@@ -145,36 +146,33 @@ namespace ArcholosRu {
             }
         }
 
-        // Absolute offsets in the pinned Russian VDF. MENU.DAT is its final member.
+        // Offsets within MENU.DAT, independent of the preceding dialogue and game data.
         // Each pair locates the POSX immediate for a label and its control.
         static readonly int[,] MenuRows={
             // Game, pages 1 and 2
-            {48587353,48587487,4000},{48587646,48587780,4000},{48587939,48588073,4000},
-            {48588232,48588366,4000},{48588525,48588659,4000},{48588818,48588952,4000},
-            {48589644,48589778,4500},{48589937,48590071,4000},{48590230,48590364,4000},
-            {48590523,48590657,4500},{48590816,48590950,4500},{48591109,48591243,4500},
-            {48591402,48591536,4000},
+            {196341,196475,4000},{196634,196768,4000},{196927,197061,4000},
+            {197220,197354,4000},{197513,197647,4000},{197806,197940,4000},
+            {198632,198766,4500},{198925,199059,4000},{199218,199352,4000},
+            {199511,199645,4500},{199804,199938,4500},{200097,200231,4500},
+            {200390,200524,4000},
             // Graphics
-            {48592152,48592264,3000},{48592457,48592569,3000},{48592750,48592884,3000},
-            {48593049,48593183,8000},{48593348,48593482,5000},{48593641,48593775,3000},
-            {48593934,48594068,5000},{48594227,48594361,5000}
+            {201140,201252,3000},{201445,201557,3000},{201738,201872,3000},
+            {202037,202171,8000},{202336,202470,5000},{202629,202763,3000},
+            {202922,203056,5000},{203215,203349,5000}
         };
         static void SetMenuLayout(string file,bool wide) {
             var current=Hash(file);
-            if(wide && current==PreviousMenu) {
-                SetMenuLayout(file,false);
-                current=Hash(file);
-            }
-            bool legacy=!wide && current==PreviousMenu;
-            Require(legacy || current==(wide ? Assets[TextArchive] : WideMenu),"Неизвестная версия русского меню.");
-            const int start=48391012;
+            Require(current==(wide ? Assets[TextArchive] : WideMenu),"Сначала обновите русский текст.");
+            int start;
             using(var stream=File.Open(file,FileMode.Open,FileAccess.ReadWrite,FileShare.None))
             using(var writer=new BinaryWriter(stream)) {
                 using(var reader=new BinaryReader(stream,Encoding.ASCII,true)) {
+                    stream.Position=1000;
+                    start=reader.ReadInt32();
                     // Undo text edits first so the bytecode uses the original offsets.
-                    if(!wide) MenuLabels(stream,reader,writer,start,false,legacy);
+                    if(!wide) MenuLabels(stream,reader,writer,start,false);
                     Action<int,int,int> set=(offset,original,adjusted)=>{
-                        stream.Position=offset;
+                        stream.Position=start+offset;
                         writer.Write(wide ? adjusted : original);
                     };
                     for(int i=0;i<MenuRows.GetLength(0);i++) {
@@ -182,21 +180,19 @@ namespace ArcholosRu {
                         set(MenuRows[i,0]+34,MenuRows[i,2],4700);
                         set(MenuRows[i,1],i<13 ? 5500 : 5000,5600);
                     }
-                    if(!legacy) {
-                        set(48474870,750,650);   // CTRL_SP1_1
-                        set(48474921,4350,4240); // CTRL_SP1_2
-                        set(48474971,3200,3450); // CTRL_DIMX
-                    }
-                    set(48467349,600,580); // MENU_OPT_DY
-                    set(48467406,2200,2060); // MENU_OPT_START_Y
+                    set(83858,750,650);   // CTRL_SP1_1
+                    set(83909,4350,4240); // CTRL_SP1_2
+                    set(83959,3200,3450); // CTRL_DIMX
+                    set(76337,600,580); // MENU_OPT_DY
+                    set(76394,2200,2060); // MENU_OPT_START_Y
                     // Override only MENUITEM_OPT_BACK, preserving other menus' shared MENU_BACK_Y.
-                    stream.Position=48586930;
+                    stream.Position=start+195918;
                     writer.Write((byte)(wide ? 64 : 65)); // PUSHINT or PUSHVAR
-                    set(48586931,99,6700);
+                    set(195919,99,6700);
                     // MENUITEM_GRA_BACK uses a separate reference. 243/8192 of the 675 px panel at 1080p.
-                    stream.Position=48594518;
+                    stream.Position=start+203506;
                     writer.Write((byte)(wide ? 64 : 65));
-                    set(48594519,99,6857);
+                    set(203507,99,6857);
                     if(wide) MenuLabels(stream,reader,writer,start,true);
                     stream.Position=284; writer.Write((int)stream.Length-1016);
                     stream.Position=1004; writer.Write((int)stream.Length-start);
@@ -204,26 +200,26 @@ namespace ArcholosRu {
             }
             Require(Hash(file)==(wide ? WideMenu : Assets[TextArchive]),"Не удалось проверить разметку меню.");
         }
-        static void MenuLabels(Stream stream,BinaryReader reader,BinaryWriter writer,int start,bool wide,bool legacy=false) {
+        static void MenuLabels(Stream stream,BinaryReader reader,BinaryWriter writer,int start,bool wide) {
             stream.Position=start;
             var bytes=new List<byte>(reader.ReadBytes((int)stream.Length-start));
             var enc=Encoding.GetEncoding(1251);
             // Keep each LF terminator. Bytecode addresses are relative to the code section.
             Action<int,string,string> change=(offset,original,shorter)=>{
-                bytes.RemoveRange(offset-start,wide ? original.Length : shorter.Length);
-                bytes.InsertRange(offset-start,enc.GetBytes(wide ? shorter : original));
+                bytes.RemoveRange(offset,wide ? original.Length : shorter.Length);
+                bytes.InsertRange(offset,enc.GetBytes(wide ? shorter : original));
             };
             var labels=new Action[]{
-                ()=>{ if(!legacy) change(48431074,"Пассивность призванного существа","Приказ не атаковать"); },
-                ()=>{ if(!legacy) change(48431183,"Атака призванного существа","Приказ атаковать"); },
-                ()=>{ if(!legacy) change(48431284,"Отозвать призванное существо","Отозвать существо"); },
-                ()=>{ if(!legacy) change(48431477,"Вкл./выкл. акробатику","Акробатика вкл./выкл."); },
-                ()=>{ if(!legacy) change(48432543,"Смена раздела инвентаря","Вкладка инвентаря"); },
-                ()=>{ if(!legacy) change(48432650,"SHIFT + КЛАВИШИ ПОВОРОТА","Shift + поворот"); },
-                ()=>change(48437652,"Непрочитанные документы","Новые документы"),
-                ()=>change(48439359,"Дальность обзора","Дальность"),
-                ()=>change(48439542,"Исчезновение объектов","Объекты вдали"),
-                ()=>change(48439748,"Изменение дальности обзора","Автоподстройка")
+                ()=>change(40062,"Пассивность призванного существа","Приказ не атаковать"),
+                ()=>change(40171,"Атака призванного существа","Приказ атаковать"),
+                ()=>change(40272,"Отозвать призванное существо","Отозвать существо"),
+                ()=>change(40465,"Вкл./выкл. акробатику","Акробатика вкл./выкл."),
+                ()=>change(41531,"Смена раздела инвентаря","Вкладка инвентаря"),
+                ()=>change(41638,"SHIFT + КЛАВИШИ ПОВОРОТА","Shift + поворот"),
+                ()=>change(46640,"Непрочитанные документы","Новые документы"),
+                ()=>change(48347,"Дальность обзора","Дальность"),
+                ()=>change(48530,"Исчезновение объектов","Объекты вдали"),
+                ()=>change(48736,"Изменение дальности обзора","Автоподстройка")
             };
             if(wide) Array.Reverse(labels);
             foreach(var edit in labels) edit();
@@ -238,7 +234,7 @@ namespace ArcholosRu {
             string backup=Backup(root), file=Target(root,TextArchive);
             var previous=ReadPlan(backup);
             var row=previous.SingleOrDefault(a=>a[0]==TextArchive);
-            string before=wide ? Assets[TextArchive] : row!=null && row[2]==PreviousMenu ? PreviousMenu : WideMenu, after=wide ? WideMenu : Assets[TextArchive];
+            string before=wide ? Assets[TextArchive] : WideMenu, after=wide ? WideMenu : Assets[TextArchive];
             Require(row!=null && row[2]==before && Hash(file)==before,
                     "Архив русского текста изменён или отключён. Проверьте установку.");
             Require(!File.Exists(Disabled(backup,TextArchive)) && !File.Exists(Path.Combine(backup,TextArchive+".new")) &&
@@ -263,7 +259,7 @@ namespace ArcholosRu {
         internal static bool? MenuLayout(string root) {
             if(!Installed(root)) return null;
             foreach(var row in ReadPlan(Backup(root)))
-                if(row[0]==TextArchive && (row[2]==WideMenu || row[2]==PreviousMenu || row[2]==Assets[TextArchive]))
+                if(row[0]==TextArchive && (row[2]==WideMenu || row[2]==Assets[TextArchive]))
                     return row[2]!=Assets[TextArchive];
             return null;
         }

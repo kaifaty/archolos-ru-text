@@ -24,6 +24,8 @@ namespace ArcholosRu {
         const string Manifest = "appmanifest_1467450.acf";
         const string RestoreName = "Archolos-RU-restore-27583160-A";
         const string LegacyRestore = "Archolos-RU-restore-27571737-C";
+        const string Speech25 = "2a5eae24b11cea694185575dee362be641ba1dac7e85449823f63981e12429b1";
+        const string Text25 = "0ea8aff325c873bf60d2196db6d1878d2fb50783817c0f63e20eaa9c6cb756e1";
         const string AstraTextHash = "b97a2d31b9ead44147af12ae897190ccbbe75122c3879349239f4ef8ff70129f";
         const string PreviousTextHash = "7e46d9b1ca494199f71fac45dfd5fd35b30ac987b165e53364880113fc686918";
         const string LegacyTextHash = "269bda48d648280ec8509ca58afb073a2cd7ffd1be97e36cc3bf85bbffdcf450";
@@ -36,9 +38,9 @@ namespace ArcholosRu {
             { "Archolos_RU_Speech_2.vdf", "bcbf908532e21f49568514739804d9092541b7bb51993d4a477bfd1b8def222a" },
             { "Archolos_RU_Speech_3.vdf", "3bd369c582fc0be818d4844df0802eb7d721324d373c2f4e84eec6f2db7094cb" },
             { "Archolos_RU_Speech_4.vdf", "be292d33fc43d62569e0f427b29f64d687ca49d11db212f393b63847b5f0a94d" },
-            { SyntheticSpeech, "2a5eae24b11cea694185575dee362be641ba1dac7e85449823f63981e12429b1" },
+            { SyntheticSpeech, "781550af61acedabda4c9acf9b5e0b3891f918102ec5897605f984fec9adb0d2" },
             { "Archolos_RU_VoXtream3_Reactions_27571737.vdf", "c395ecd078e0c4d06e9c1c59965882de9644bb28001996f4a488150d67bd2c33" },
-            { "Archolos_RU_Text.mod", "0ea8aff325c873bf60d2196db6d1878d2fb50783817c0f63e20eaa9c6cb756e1" },
+            { "Archolos_RU_Text.mod", "11e009b10a37bddcfadc71ab7cbb0672d15f7122ec99ade210db6b48c329ba8e" },
             { FontName, "b76f78ce224c946bbe36f4ad8778f8ccb873179a743df0a2be06c384ee669dfb" },
         };
         static readonly string[] Settings = { "Gothic.ini", "SystemPack.ini" };
@@ -285,9 +287,9 @@ namespace ArcholosRu {
             { "Archolos_RU_Speech_2.vdf", 525138600L },
             { "Archolos_RU_Speech_3.vdf", 525289421L },
             { "Archolos_RU_Speech_4.vdf", 487255356L },
-            { SyntheticSpeech, 432640034L },
+            { SyntheticSpeech, 432754590L },
             { "Archolos_RU_VoXtream3_Reactions_27571737.vdf", 2637089L },
-            { "Archolos_RU_Text.mod", 48636738L },
+            { "Archolos_RU_Text.mod", 48636528L },
             { FontName, 3017037L },
         };
         // Only these active Data archives can be moved out of the VDFS search path.
@@ -329,9 +331,9 @@ namespace ArcholosRu {
         }
         static bool Released(string name,string hash) {
             if(name==KeyPatch) return hash==KeyPatchHash;
-            return Assets[name]==hash ||
+            return Assets[name]==hash || (name==SyntheticSpeech && hash==Speech25) ||
                    (name==FontName && (hash==CompactFont || PreviousFont(hash))) ||
-                   (name=="Archolos_RU_Text.mod" && (hash==WideMenu || hash==PreviousMenu || hash==PreviewMenu || hash==LegacyTextHash || hash==PreviousTextHash || hash==AstraTextHash));
+                   (name=="Archolos_RU_Text.mod" && (hash==Text25 || hash==Menu25 || hash==WideMenu || hash==PreviousMenu || hash==PreviewMenu || hash==LegacyTextHash || hash==PreviousTextHash || hash==AstraTextHash));
         }
         // An explicit rollback must survive updates, missing files and language switches.
         static string[] AssetRow(string name,string before,string after,bool original) {
@@ -342,7 +344,7 @@ namespace ArcholosRu {
             var plan=File.ReadAllLines(Path.Combine(backup,"plan.txt"),Encoding.UTF8).Select(l=>l.Split('\t')).ToArray();
             Require(plan.Length>0 && plan.Length<=Known.Length && plan.All(a=>
                     (a.Length==3 || (a.Length==4 && (a[0]=="SystemPack.ini" ? FrameLimits.Contains(a[3]) :
-                        (a[0]==TextArchive || a[0]==FontName) && a[3]=="original" && (a[2]=="-" || a[2]==Assets[a[0]])))) && Known.Contains(a[0])) &&
+                        (a[0]==TextArchive || a[0]==FontName) && a[3]=="original" && (a[2]=="-" || a[2]==Assets[a[0]] || (a[0]==TextArchive && a[2]==Text25))))) && Known.Contains(a[0])) &&
                     plan.Select(a=>a[0]).Distinct().Count()==plan.Length, "Повреждён список восстановления.");
             foreach (string name in LegacyFiles)
                 Require(!File.Exists(Path.Combine(backup,name+".old")) || plan.Any(row=>row[0]==name),
@@ -430,10 +432,10 @@ namespace ArcholosRu {
                 // Retire a parked pre-upgrade file only once its replacement is installed.
                 if(update) foreach(var item in plan) {
                     string name=item[0];
-                    if(item[1]!="-" || item[2]=="-" || switches.ContainsKey(name) || (name!=FontName && name!=TextArchive)) continue;
+                    if(item[1]!="-" || item[2]=="-" || switches.ContainsKey(name) || (name!=FontName && name!=TextArchive && name!=SyntheticSpeech)) continue;
                     string parked=Disabled(backup,name);
                     if(!File.Exists(parked)) continue;
-                    Require(Hash(parked)==Assets[name] || (name==TextArchive && Hash(parked)==PreviousMenu),"Изменён отключённый архив " + name);
+                    Require(Released(name,Hash(parked)),"Изменён отключённый архив " + name);
                     File.Move(parked,Path.Combine(staging,name+".old"));
                     upgraded.Add(name);
                 }
@@ -507,10 +509,11 @@ namespace ArcholosRu {
                     Require(prior!=null && prior[2]=="-" && before=="-","Найдены две копии архива " + name + ". Проверьте папку игры.");
                     if(!wanted) continue;
                     string stored=Hash(inactive);
-                    Require(stored==asset.Value || (name==TextArchive && (stored==WideMenu || stored==PreviousMenu)) || (name==FontName && stored==CompactFont),"Изменён отключённый архив " + name + ". Сохраните его отдельно.");
+                    Require(Released(name,stored),"Изменён отключённый архив " + name + ". Сохраните его отдельно.");
                     if(stored!=expected) {
-                        Require(stored==asset.Value || (name==TextArchive && stored==PreviousMenu),"Изменён отключённый архив " + name);
-                        local.Add(AssetRow(name,"-",expected,false));
+                        var replacement=AssetRow(name,"-",expected,original);
+                        if(stored==asset.Value && !original) local.Add(replacement);
+                        else plan.Add(replacement);
                         continue;
                     }
                     switches.Add(name,inactive);
@@ -520,7 +523,7 @@ namespace ArcholosRu {
                 if(!wanted) {
                     if(before=="-" && prior!=null && prior[2]=="-") continue;
                     if(before!="-") {
-                        Require((before==expected || before==asset.Value) && (prior==null || prior[2]==before),
+                        Require(Released(name,before) && (prior==null || prior[2]==before),
                                 "Чтобы переключить язык, сохраните изменённый архив отдельно: " + name);
                         // Only park our own verified archives. Keep pre-existing files in the original backup.
                         if(prior!=null) switches.Add(name,inactive);
@@ -536,7 +539,7 @@ namespace ArcholosRu {
                     Require(previous.Any(a=>a[0]==name && a[2]==before),
                             "После установки изменился " + name + ". Для обновления переместите этот файл из Data в отдельную папку.");
                 var row=AssetRow(name,before,expected,original);
-                if((before==asset.Value && (name==TextArchive || name==FontName)) || (name==TextArchive && before==PreviousMenu)) local.Add(row);
+                if(before==asset.Value && (name==TextArchive || name==FontName)) local.Add(row);
                 else plan.Add(row);
             }
             var legacy=new List<string[]>();
@@ -644,7 +647,7 @@ namespace ArcholosRu {
                     string inactive=Disabled(backup,name);
                     if(File.Exists(inactive)) {
                         string stored=Hash(inactive);
-                        Require(after=="-" && (stored==Assets[name] || (name==TextArchive && (stored==WideMenu || stored==PreviousMenu)) || (name==FontName && stored==CompactFont)),"Изменён отключённый архив " + name + ". Сохраните его отдельно.");
+                        Require(after=="-" && (Released(name,stored)),"Изменён отключённый архив " + name + ". Сохраните его отдельно.");
                         work.Add(delegate { File.Delete(inactive); });
                     }
                 }
