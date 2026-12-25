@@ -406,11 +406,17 @@ pub fn change(root: &Path, mut g: Graphics) -> Result {
     }
     for (n, data) in incoming {
         let p = root.join(&n);
-        if p.exists() {
+        if p.try_exists()? {
+            let saved = originals.contains_key(proxy);
+            let dxvk = matches!(n.as_str(), "System/d3d11.dll" | "System/dxgi.dll");
+            // A previous switch can leave original files that only the next pack uses.
+            // Keep identical files in the backup so uninstall never removes them.
+            if saved && !dxvk && sum(&p)? == hash(&data) {
+                originals.insert(n, data);
+                continue;
+            }
             ensure(
-                g.replace
-                    && (external || originals.contains_key(proxy))
-                    && !matches!(n.as_str(), "System/d3d11.dll" | "System/dxgi.dll"),
+                g.replace && (external || saved) && !dxvk,
                 &format!("Сторонний файл {n}"),
             )?;
             originals.insert(n, read(&p)?);
