@@ -1,0 +1,948 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+mod crowdin;
+mod delivery;
+mod files;
+mod font;
+mod gallery;
+mod game;
+mod graphics;
+mod language;
+mod local;
+mod packages;
+mod plugins;
+use graphics::Graphics;
+use local::{Mode, Options};
+#[derive(Clone, Copy, Default)]
+struct Pending {
+    groups: [bool; 4],
+    graphics: bool,
+    restore: bool,
+    shortcut: bool,
+}
+impl Pending {
+    fn count(&self) -> usize {
+        self.groups.iter().filter(|x| **x).count()
+            + usize::from(self.graphics)
+            + usize::from(self.restore)
+            + usize::from(self.shortcut)
+    }
+}
+const GROUPS: [Mode; 4] = [Mode::Text, Mode::Voice, Mode::Reactions, Mode::Font];
+use plugins::Status;
+use std::sync::{Arc, mpsc};
+struct Outcome {
+    offer: Option<delivery::Asset>,
+    update: bool,
+    todo: Pending,
+    choices: [bool; plugins::COUNT],
+    note: String,
+}
+use game::Game;
+use rune::{AppSpec, Color, Cursor, Cx, El, Pixels, TextStyle, Tx, col, el, row, text};
+use std::path::{Path, PathBuf};
+const NAV: [&str; 4] = ["Локализация", "Графика", "Плагины", "Настройки"];
+const PLUGS: [(&str, &str); plugins::COUNT] = [
+    (
+        "QuickLoot",
+        "Уберите оружие и наведитесь на предмет или доступный ящик. Нажмите V или правую кнопку мыши, чтобы собрать добычу.",
+    ),
+    (
+        "Hedin Screen Info",
+        "Показывает время и здоровье. Z ускоряет мир в три раза, включая противников и игровые часы. Нажмите Z снова для обычной скорости.",
+    ),
+    (
+        "Hedin XP Bar",
+        "Показывает внизу экрана, сколько опыта уже накоплено и сколько осталось до следующего уровня.",
+    ),
+    (
+        "zSavesBackuper",
+        "Хранит до десяти резервных копий сохранений в папке Archolos-RU-Backups рядом с игрой. Потребуется место на диске.",
+    ),
+    (
+        "Advanced Inventory",
+        "Нажмите Tab, чтобы открыть инвентарь с категориями, поиском по названию и избранными предметами.",
+    ),
+    (
+        "Thief Helper",
+        "Даёт подсказки при взломе и карманных кражах. Нужны навыки героя. Метки у персонажей зависят от сценария.",
+    ),
+    (
+        "HP Monitor",
+        "Показывает в цифрах, сколько здоровья потеряли или восстановили герой и ближайшие существа.",
+    ),
+    (
+        "zNoFriendlyFire",
+        "Помогает избежать случайных ударов по союзникам и нейтральным персонажам во время боя с врагом.",
+    ),
+    (
+        "Vob Locator",
+        "Нажмите минус, чтобы подсветить предметы, сундуки и существ. Повторное нажатие отключает подсветку.",
+    ),
+    (
+        "Геймпад · zGamePad",
+        "Управление героем, камерой и меню с геймпада. Есть подсказки кнопок и вибрация. Поддерживаются Xbox, DualShock 4 и DualSense. В Steam отключите Steam Input для игры. Если меняли enableJoystick в Gothic.ini, верните значение 0.",
+    ),
+];
+struct State {
+    external_renderer: bool,
+    offer: Option<delivery::Asset>,
+    bg: Pixels,
+    game: Option<Game>,
+    page: usize,
+    note: String,
+    plugin: usize,
+    hedin: Option<Pixels>,
+    media: Option<PathBuf>,
+    clip: Option<rune::Player>,
+    gallery: gallery::Gallery,
+    split: f32,
+    compact: Option<bool>,
+    crowdin_found: bool,
+    todo: Pending,
+    options: Options,
+    gfx: Graphics,
+    bundle: Option<PathBuf>,
+    wizard: bool,
+    errors: Vec<String>,
+    error_index: usize,
+    states: [Status; plugins::COUNT],
+    choices: [bool; plugins::COUNT],
+    costs: [u64; plugins::COUNT],
+    worker: Option<mpsc::Receiver<Outcome>>,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    started: Option<std::time::Instant>,
+}
+fn pixels(bytes: &[u8]) -> Option<Pixels> {
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    Some(Pixels::from_rgba(img.width(), img.height(), img.into_raw()))
+}
+fn prefs() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Archolos-RU/launcher-path.txt"))
+}
+impl Drop for State {
+    fn drop(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            files::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed);
+            let _ = worker.recv();
+        }
+    }
+}
+impl State {
+    fn plugin(&mut self, i: usize) {
+        self.plugin = i;
+        if matches!(i, 1 | 2) && self.hedin.is_none() {
+            self.hedin = self
+                .media
+                .as_ref()
+                .and_then(|d| std::fs::read(d.join("hedin.png")).ok())
+                .and_then(|data| pixels(&data))
+        }
+    }
+    fn reset(&mut self) {
+        self.todo = Pending::default();
+        self.choices = [false; plugins::COUNT];
+        self.errors.clear();
+        self.note.clear();
+        if let Some(game) = &self.game {
+            self.options = local::detect(&game.root);
+            self.gfx = graphics::detect(&game.root);
+            self.external_renderer =
+                game.root.join("System/ddraw.dll").is_file() && self.gfx.renderer == 0;
+        }
+    }
+    fn group(&mut self, i: usize) {
+        self.todo.restore = false;
+        self.todo.groups[i] = true;
+        if i == 0 {
+            self.todo.groups[3] = false
+        }
+        self.note.clear();
+    }
+    fn full(&mut self) {
+        self.group(0);
+        self.group(1);
+        self.group(2)
+    }
+    fn apply(&mut self) {
+        let Some(game) = &self.game else {
+            self.note = "Сначала выберите папку игры".into();
+            return;
+        };
+        if self.worker.is_some() {
+            return;
+        }
+        if !self.todo.restore
+            && !matches!(Game::inspect(&game.root),Ok(now) if now.root==game.root && now.store==game.store)
+        {
+            self.errors = vec!["Установка изменилась. Выберите папку повторно.".into()];
+            self.error_index = 0;
+            return;
+        }
+        let root = game.root.clone();
+        let states = self.states;
+        let mut todo = self.todo;
+        let options = self.options;
+        let gfx = self.gfx;
+        let bundle = self.bundle.clone();
+        let mut choices = self.choices;
+        let wake = self.wake.clone();
+        let (send, recv) = mpsc::channel();
+        files::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.worker = Some(recv);
+        self.wizard = false;
+        std::thread::spawn(move || {
+            let mut errors = vec![];
+            if todo.restore {
+                let undo = (|| -> std::io::Result<()> {
+                    graphics::change(&root, Graphics::default())?;
+                    for (i, state) in states.iter().enumerate() {
+                        if *state == Status::On {
+                            plugins::change(&root, i, *state)?
+                        }
+                    }
+                    local::restore(&root)
+                })();
+                match undo {
+                    Ok(()) => todo.restore = false,
+                    Err(e) => errors.push(format!("Откат · {e}")),
+                }
+            }
+            for (i, &mode) in GROUPS.iter().enumerate() {
+                if todo.groups[i] {
+                    match local::install(&root, options, mode, bundle.as_deref()) {
+                        Ok(()) => todo.groups[i] = false,
+                        Err(e) => errors.push(format!(
+                            "{} · {e}",
+                            ["Текст и настройки", "Озвучка", "Реакции", "Шрифт"][i]
+                        )),
+                    }
+                }
+            }
+            if todo.graphics {
+                match graphics::change(&root, gfx) {
+                    Ok(()) => todo.graphics = false,
+                    Err(e) => errors.push(format!("Графика · {e}")),
+                }
+            }
+            if todo.shortcut {
+                match delivery::shortcut() {
+                    Ok(()) => todo.shortcut = false,
+                    Err(e) => errors.push(format!("Ярлык · {e}")),
+                }
+            }
+            for (i, pending) in choices.iter_mut().enumerate() {
+                if *pending {
+                    match plugins::change(&root, i, states[i]) {
+                        Ok(()) => *pending = false,
+                        Err(e) => errors.push(format!("{} · {e}", PLUGS[i].0)),
+                    }
+                }
+            }
+            let note = if errors.is_empty() {
+                "Изменения применены".into()
+            } else {
+                errors.join("\n")
+            };
+            let _ = send.send(Outcome {
+                offer: None,
+                update: false,
+                todo,
+                choices,
+                note,
+            });
+            if let Some(w) = wake {
+                w()
+            }
+        });
+    }
+    fn poll(&mut self) -> bool {
+        let Some(rx) = &self.worker else { return false };
+        let result = match rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return false,
+            r => r,
+        };
+        self.worker = None;
+        files::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(o) = &result
+            && o.update
+        {
+            self.note = o.note.clone();
+            self.offer = o.offer.clone();
+            return true;
+        }
+        if let Some(game) = &self.game {
+            let current = font::current(&game.root);
+            let states = plugins::states(&game.root);
+            let saved = (self.options, self.gfx);
+            self.reset();
+            self.choices = [false; plugins::COUNT];
+            if let Ok(o) = result {
+                self.note = o.note;
+                self.todo = o.todo;
+                if self.todo.groups.iter().any(|v| *v) {
+                    self.options = saved.0
+                }
+                if self.todo.graphics {
+                    self.gfx = saved.1
+                }
+                if self.todo.count() > 0 || o.choices.iter().any(|x| *x) {
+                    self.errors = self.note.lines().map(String::from).collect();
+                    self.error_index = 0;
+                    self.note.clear()
+                }
+                if self.todo.count() == 0 && !o.choices.iter().any(|x| *x) {
+                    self.page = 0
+                }
+                self.choices = std::array::from_fn(|i| o.choices[i] && states[i] == self.states[i]);
+            } else {
+                self.note = "Операция прервана. Проверьте файлы игры.".into()
+            }
+            self.compact = current;
+            self.states = states;
+        }
+        true
+    }
+    fn update(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        files::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.worker = Some(rx);
+        let wake = self.wake.clone();
+        let todo = self.todo;
+        let choices = self.choices;
+        let accept = self.offer.take();
+        std::thread::spawn(move || {
+            let mut offer = None;
+            let note = match delivery::update(accept) {
+                Ok(Some(item)) => {
+                    offer = Some(item);
+                    "Новая версия доступна".into()
+                }
+                Ok(None) => "Проверка обновлений завершена".into(),
+                Err(e) => e.to_string(),
+            };
+            let _ = tx.send(Outcome {
+                note,
+                choices,
+                todo,
+                offer,
+                update: true,
+            });
+            if let Some(w) = wake {
+                w()
+            }
+        });
+    }
+    fn init() -> Self {
+        let args: Vec<_> = std::env::args_os().collect();
+        let option = |key: &str| {
+            args.iter()
+                .skip_while(|a| *a != key)
+                .nth(1)
+                .map(PathBuf::from)
+        };
+        let path = option("--game")
+            .or_else(|| {
+                prefs()
+                    .and_then(|p| std::fs::read_to_string(p).ok())
+                    .map(PathBuf::from)
+            })
+            .or_else(game::detect);
+        let mut s = State {
+            external_renderer: false,
+            offer: None,
+            bg: pixels(include_bytes!("../assets/harbor.png")).unwrap(),
+            game: None,
+            page: 0,
+            note: String::new(),
+            plugin: 0,
+            hedin: None,
+            media: None,
+            clip: None,
+            gallery: Default::default(),
+            split: 0.5,
+            started: None,
+            states: [Status::Off; plugins::COUNT],
+            choices: [false; plugins::COUNT],
+            costs: [0; plugins::COUNT],
+            worker: None,
+            wake: None,
+            compact: None,
+            crowdin_found: false,
+            todo: Pending::default(),
+            options: Options::default(),
+            gfx: Graphics::default(),
+            bundle: None,
+            wizard: false,
+            errors: vec![],
+            error_index: 0,
+        };
+        if let Some(p) = path {
+            s.choose(&p, false)
+        }
+        if let Some(p) = option("--media").or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|e| e.parent().map(|d| d.join("media")))
+        }) {
+            s.media = Some(p)
+        }
+        s.gallery.video = s
+            .media
+            .as_ref()
+            .is_some_and(|p| p.join("Archolos-60-vs-120.mp4").is_file());
+        s
+    }
+    fn choose(&mut self, path: &Path, save: bool) {
+        match Game::inspect(path) {
+            Ok(game) => {
+                self.note.clear();
+                if save
+                    && let Some(file) = prefs()
+                    && let Err(e) = std::fs::create_dir_all(file.parent().unwrap())
+                        .and_then(|_| std::fs::write(file, game.root.to_string_lossy().as_bytes()))
+                {
+                    self.note = format!("Не удалось запомнить папку: {e}")
+                }
+                self.crowdin_found = crowdin::source(&game.root).is_some();
+                self.compact = font::current(&game.root);
+                self.states = plugins::states(&game.root);
+                self.choices = [false; plugins::COUNT];
+                let fresh = !game.root.join(local::BACK).exists()
+                    && !game.root.join("Archolos-RU-restore-27571737-C").exists()
+                    && !game.root.join("Data/Archolos_RU_Text.mod").exists();
+                self.game = Some(game);
+                self.reset();
+                if fresh && (save || prefs().is_none_or(|p| !p.is_file())) {
+                    self.page = 5;
+                    self.wizard = true
+                } else {
+                    self.page = 0;
+                    self.wizard = false
+                }
+            }
+            Err(msg) => {
+                self.external_renderer = false;
+                self.game = None;
+                self.compact = None;
+                self.crowdin_found = false;
+                self.reset();
+                self.states = [Status::Off; plugins::COUNT];
+                self.wizard = false;
+                if path.is_absolute()
+                    && path.join("System/Gothic2.exe").is_file()
+                    && [local::BACK, "Archolos-RU-restore-27571737-C"]
+                        .iter()
+                        .any(|d| path.join(d).join("plan.txt").is_file())
+                {
+                    self.states = plugins::states(path);
+                    self.game = Some(Game {
+                        root: path.to_owned(),
+                        store: game::Store::Recovery,
+                    });
+                    self.page = 7;
+                } else {
+                    self.page = 4
+                }
+                self.note = msg
+            }
+        }
+    }
+}
+fn browse(_: &mut State, tx: &mut Tx) {
+    tx.open_folder(
+        Default::default(),
+        |s: &mut State, result, _| match result {
+            Ok(Some(path)) => s.choose(&path, true),
+            Err(_) => s.note = "Не удалось открыть выбор папки".into(),
+            _ => {}
+        },
+    )
+}
+fn c(code: &str) -> Color {
+    rune::hex(code).unwrap()
+}
+const GOLD: &str = "#edc681";
+const IVORY: &str = "#fff1d9";
+fn title(t: &str, size: f32) -> El {
+    text(t.to_owned())
+        .font(
+            TextStyle::new(size, 500.).family(rune::tok::Family::Named("Georgia, Times New Roman")),
+        )
+        .color(c(GOLD))
+}
+fn body(t: &str, size: f32) -> El {
+    text(t.to_owned())
+        .font(TextStyle::new(size, 450.))
+        .color(c(IVORY))
+        .wrap()
+}
+fn button(t: &str, w: f32, h: f32, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
+    el().size(w, h)
+        .center()
+        .key(t.to_owned())
+        .role("button")
+        .label(t.to_owned())
+        .focusable(true)
+        .cursor(Cursor::Pointer)
+        .hover_fill(c("#562820"))
+        .hover_border(c(GOLD))
+        .on_press(f)
+        .child(title(t, h * 0.52))
+}
+fn home(s: &State, w: f32, h: f32, k: f32) -> El {
+    let status = s
+        .game
+        .as_ref()
+        .map(Game::status)
+        .unwrap_or_else(|| "Укажите папку с игрой".into());
+    let mut list = col()
+        .size(w * 0.52, h)
+        .absolute(w * 0.45, 0.)
+        .center()
+        .gap(7. * k)
+        .child(title("The Chronicles of Myrtana", 18. * k).color(c(IVORY)))
+        .child(el().size(180. * k, k).fill(c(GOLD)))
+        .child(title("Archolos", 72. * k).color(c(IVORY)))
+        .child(
+            el().size(335. * k, 27. * k)
+                .center()
+                .fill(c("#4b1314"))
+                .border(1., c("#ab805d"))
+                .child(title("Н Е О Ф И Ц И А Л Ь Н Ы Й   Л А У Н Ч Е Р", 13. * k).color(c(IVORY))),
+        )
+        .child(el().h(17. * k))
+        .child(
+            button(
+                if s.game
+                    .as_ref()
+                    .is_some_and(|g| g.store == game::Store::Recovery)
+                {
+                    "ОТКАТ"
+                } else if s.game.is_some() {
+                    "ИГРАТЬ"
+                } else {
+                    "ВЫБРАТЬ ИГРУ"
+                },
+                355. * k,
+                60. * k,
+                |s, tx| {
+                    if let Some(game) = &s.game {
+                        if game.store == game::Store::Recovery {
+                            s.page = 7;
+                            return;
+                        }
+                        if s.started.is_some_and(|t| t.elapsed().as_secs() < 10) {
+                            return;
+                        }
+                        s.note = match game.launch() {
+                            Ok(()) => {
+                                s.started = Some(std::time::Instant::now());
+                                "Запрос на запуск отправлен".into()
+                            }
+                            Err(e) => e,
+                        }
+                    } else {
+                        browse(s, tx)
+                    }
+                },
+            )
+            .fill(c("#4c1011"))
+            .border(1.6, c(GOLD)),
+        )
+        .child(body(&status, 15. * k))
+        .child(el().h(12. * k));
+    for (i, name) in NAV.iter().enumerate() {
+        list = list.child(button(name, 314. * k, 37. * k, move |s, _| {
+            s.page = i + 1;
+            s.note.clear()
+        }))
+    }
+    list
+}
+fn view(s: &State, cx: &mut Cx<State>) -> El {
+    let (w, h) = cx.window_size();
+    let k = (w / 1120.).min(h / 630.).clamp(0.45, 1.5);
+    if s.page == 6 {
+        return gallery::compare(s, w, h, k);
+    }
+    let mut root = el()
+        .w_full()
+        .h_full()
+        .center()
+        .pixels_fit(&s.bg, rune::SurfaceFit::Fill);
+    if !s.errors.is_empty() {
+        return root.child(
+            col()
+                .size(790. * k, 370. * k)
+                .center()
+                .gap(20. * k)
+                .fill(c("#17120f"))
+                .border(1., c(GOLD))
+                .child(title(
+                    &format!(
+                        "Не удалось применить · {} из {}",
+                        s.error_index + 1,
+                        s.errors.len()
+                    ),
+                    27. * k,
+                ))
+                .child(body(&s.errors[s.error_index], 17. * k).w(720. * k))
+                .child(button(
+                    "Следующее сообщение",
+                    340. * k,
+                    38. * k,
+                    |s, _| s.error_index = (s.error_index + 1) % s.errors.len(),
+                ))
+                .child(button(
+                    "Вернуться к выбору",
+                    310. * k,
+                    38. * k,
+                    |s, _| s.errors.clear(),
+                )),
+        );
+    }
+    if s.worker.is_some() {
+        return root.child(
+            col()
+                .gap(20. * k)
+                .fill(c("#141211"))
+                .size(580. * k, 180. * k)
+                .center()
+                .child(title("Проверка и применение изменений…", 24. * k))
+                .child(button(
+                    if files::CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                        "Отмена…"
+                    } else {
+                        "Отменить загрузку"
+                    },
+                    330. * k,
+                    40. * k,
+                    |_, _| files::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed),
+                )),
+        );
+    }
+    let mut pane = col()
+        .size(962. * k, 548. * k)
+        .center()
+        .gap(12. * k)
+        .fill(c("#141211").alpha(0.97))
+        .border(1., c("#a38756"));
+    if s.page == 0 {
+        root = root.child(home(s, w, h, k))
+    } else {
+        pane = pane.child(title(
+            match s.page {
+                5 => "Первый запуск",
+                7 => "Откат установки",
+                8 => "Проверьте выбор",
+                _ => NAV[s.page - 1],
+            },
+            32. * k,
+        ));
+        let section = match s.page {
+            1=>language::view(s,k),
+            8=>review(s,k),
+            2=>gallery::renderer(s,k),
+            5=>col().gap(15.*k).center()
+                .child(body(&s.game.as_ref().map(|g|g.root.display().to_string()).unwrap_or_default(),16.*k).w(720.*k))
+                .child(button("Выбрать папку игры",330.*k,34.*k,browse))
+                .child(body("Рекомендуем для новой игры",22.*k))
+                .child(body("Русский текст и озвучка, обе карты, компактный шрифт и расширенное меню. DX11 с подбором профиля и лимитом 60 FPS. Плагины выбираются отдельно.",19.*k).w(640.*k))
+                .child(button("Выбрать рекомендованные",470.*k,44.*k,|s,_|{
+                    s.wizard=true;s.options=Options::default();s.full();
+                    s.gfx=Graphics{renderer:1,profile:5,..Default::default()};s.todo.graphics=true;
+                    s.page=1
+                }))
+                .child(button("Настроить вручную",370.*k,40.*k,|s,_|{s.wizard=true;s.full();s.page=1})),
+            7=>col().center().gap(18.*k)
+                .child(body("Будут отключены установленные плагины и графика, восстановлены исходные файлы и настройки игры из резервных копий. Сохранения останутся на месте.",18.*k).w(640.*k))
+                .child(button("Подготовить откат",410.*k,44.*k,|s,_|{s.reset();s.todo.restore=true;s.page=0})),
+            3 => {
+                let mut menu = col().gap(4. * k);
+                for (i, (name, _)) in PLUGS.iter().enumerate() {
+                    let label = format!(
+                        "{}{}",
+                        if s.choices[i] {
+                            "◆  "
+                        } else if s.states[i] == Status::On {
+                            "✓  "
+                        } else {
+                            ""
+                        },
+                        name
+                    );
+                    let item = button(&label, 300. * k, 32. * k, move |s, _| s.plugin(i));
+                    menu = menu.child(if i == s.plugin {
+                        item.fill(c("#501d19")).border(1., c("#b7874e"))
+                    } else {
+                        item
+                    })
+                }
+                let (name, desc) = PLUGS[s.plugin];
+                let i = s.plugin;
+                let action = if s.game.is_none() {
+                    body("Сначала выберите игру", 16. * k)
+                } else if s.states[i] == Status::External {
+                    body("Сторонний файл. Оставим без изменений.", 16. * k)
+                } else {
+                    let label = if s.choices[i] {
+                        "Отменить выбор"
+                    } else {
+                        match s.states[i] {
+                            Status::On => "Отключить",
+                            Status::Repair => "Восстановить",
+                            _ => "Установить",
+                        }
+                    };
+                    button(label, 265. * k, 40. * k, move |s, _| {
+                        s.todo.restore=false;s.choices[i] = !s.choices[i];
+                        s.costs[i] = if s.choices[i] && s.states[i] != Status::On {
+                            plugins::needed(i)
+                        } else {
+                            0
+                        };
+                        s.note.clear()
+                    })
+                };
+                let example=if matches!(i,1|2)&&let Some(img)=&s.hedin{
+                    el().size(360.*k,202.5*k).pixels(img)
+                }else{el().h(0.)};
+                row().center().gap(44. * k).child(menu).child(
+                    col()
+                        .w(420. * k)
+                        .gap(16. * k)
+                        .child(title(name, 28. * k))
+                        .child(body(desc, 17. * k).w(420. * k)).child(example)
+                        .child(action),
+                )
+            }
+            _ => col()
+                .gap(18. * k)
+                .center()
+                .child(
+                    body(
+                        &s.game
+                            .as_ref()
+                            .map(|g| g.root.display().to_string())
+                            .unwrap_or_else(|| "Игра не выбрана".into()),
+                        18. * k,
+                    )
+                    .w(680. * k),
+                )
+                .child(button("Выбрать папку",310.*k,40.*k,browse))
+                .child(button(if s.bundle.is_some(){"Источник · выбран ZIP"}else{"Выбрать ZIP перевода"},380.*k,37.*k,|_,tx|{
+                    tx.open_file(Default::default(),|s:&mut State,result,_|if let Ok(Some(path))=result{s.bundle=Some(path)})
+                }))
+                .child(button("Загрузка с GitHub",330.*k,35.*k,|s,_|s.bundle=None))
+                .child(button(if s.todo.shortcut{"Создать ярлык · выбрано"}else{"Ярлык на рабочем столе"},415.*k,36.*k,|s,_|{s.todo.restore=false;s.todo.shortcut = !s.todo.shortcut}))
+                .child(button(if s.offer.is_some(){"Установить обновление"}else{"Проверить обновления"},380.*k,36.*k,|s,_|s.update()))
+                .child(button("Откатить установку",350.*k,36.*k,|s,_|s.page=7)),
+        };
+        pane = pane.child(section);
+        let mut nav = row().gap(18. * k).center();
+        if s.wizard {
+            if s.page != 5 {
+                nav = nav.child(button("Назад", 180. * k, 37. * k, |s, _| {
+                    s.page = match s.page {
+                        1 => 5,
+                        8 => 3,
+                        n => n - 1,
+                    }
+                }));
+            }
+            nav = nav.child(button("Пропустить", 200. * k, 37. * k, |s, _| {
+                s.reset();
+                s.page = 0;
+                s.wizard = false
+            }));
+            if (1..=3).contains(&s.page) {
+                nav = nav.child(
+                    button("Далее", 190. * k, 37. * k, |s, _| {
+                        s.page = if s.page == 3 { 8 } else { s.page + 1 }
+                    })
+                    .fill(c("#501d19"))
+                    .border(1., c(GOLD)),
+                );
+            }
+        } else {
+            nav = nav.child(button("Назад", 245. * k, 40. * k, |s, _| {
+                s.page = 0;
+                s.note.clear()
+            }));
+        }
+        root = root.child(pane.child(nav))
+    }
+    let count = s.choices.iter().filter(|x| **x).count() + s.todo.count();
+    if count > 0 && (!s.wizard || s.page == 8) {
+        let bytes: u64 = s
+            .costs
+            .iter()
+            .zip(s.choices)
+            .filter(|(_, on)| *on)
+            .map(|(n, _)| n)
+            .sum::<u64>()
+            + s.game.as_ref().map_or(0, |game| {
+                let mut n = if s.todo.graphics {
+                    graphics::cost(&game.root, s.gfx)
+                } else {
+                    0
+                };
+                if s.bundle.is_none() {
+                    for (i, m) in GROUPS.iter().enumerate() {
+                        if s.todo.groups[i] {
+                            n += local::cost(&game.root, s.options, *m)
+                        }
+                    }
+                }
+                n
+            });
+        let summary = if s.game.is_none() {
+            "Сначала выберите игру".into()
+        } else if s.todo.restore {
+            "Откат установки".into()
+        } else if s.note.is_empty() {
+            format!(
+                "Изменений · {count}     Загрузка · {:.2} МБ",
+                bytes as f64 / 1000000.
+            )
+        } else {
+            s.note.chars().take(54).collect()
+        };
+        root = root.child(
+            row()
+                .size(w, 54. * k)
+                .absolute(0., h - 54. * k)
+                .center()
+                .gap(22. * k)
+                .fill(c("#1d1413"))
+                .border(1., c("#795943"))
+                .child(body(&summary, 15. * k).w(440. * k))
+                .child(button("Отменить", 150. * k, 34. * k, |s, _| {
+                    s.reset();
+                    s.choices = [false; plugins::COUNT];
+                    s.note.clear()
+                }))
+                .child(
+                    button("Применить изменения", 300. * k, 36. * k, |s, _| s.apply())
+                        .fill(c("#531714"))
+                        .border(1., c(GOLD)),
+                ),
+        );
+        return root;
+    }
+    root.child(
+        body(
+            if s.note.is_empty() {
+                "Архолос   /   Лаунчер 0.2.0"
+            } else {
+                &s.note
+            },
+            14. * k,
+        )
+        .absolute(20. * k, h - 30. * k),
+    )
+}
+fn main() {
+    rune::run(AppSpec::<State> {
+        setup: Some(|s, w| {
+            s.wake = Some(w);
+            delivery::ready()
+        }),
+        poll: Some(|s, _, _| s.poll() | s.gallery_poll()),
+        on_key: Some(|s, ev, tx| {
+            if s.page == 6 && ev.key == rune::Key::Escape {
+                s.close_comparison(tx);
+                true
+            } else {
+                false
+            }
+        }),
+        min_size: Some((760., 480.)),
+        scenes: &[
+            ("home", |s| s.page = 0),
+            ("font", |s| {
+                s.page = 1;
+                s.compact = Some(true);
+                s.group(0)
+            }),
+            ("crowdin", |s| {
+                s.page = 1;
+                s.options.translation = local::Translation::Crowdin;
+                s.group(0)
+            }),
+            ("hybrid", |s| {
+                s.page = 1;
+                s.options.voice = 1;
+                s.options.translation = local::Translation::Original;
+                s.wizard = true;
+            }),
+            ("plugins", |s| s.page = 3),
+            ("hedin", |s| {
+                s.page = 3;
+                s.plugin(1)
+            }),
+            ("graphics", |s| s.gallery_scene(true)),
+            ("renderer", |s| s.gallery_scene(false)),
+            ("settings", |s| s.page = 4),
+            ("wizard", |s| {
+                s.page = 5;
+                s.wizard = true
+            }),
+            ("summary", |s| {
+                s.wizard = true;
+                s.full();
+                s.page = 8
+            }),
+        ],
+        ..AppSpec::new("Архолос — Лаунчер", (1120., 630.), State::init, view)
+    });
+}
+
+fn review(s: &State, k: f32) -> El {
+    let mut panel = col().center().gap(18. * k);
+    let plugins = PLUGS
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| (s.states[*i] == Status::On) ^ s.choices[*i])
+        .map(|(_, x)| x.0)
+        .collect::<Vec<_>>()
+        .join(", ");
+    let o = s.options;
+    for text in [
+        format!(
+            "Текст · {}     Озвучка · {}",
+            o.translation.label(),
+            ["Польская", "Гибридная", "Русская"][o.voice]
+        ),
+        format!(
+            "Шрифт · {}     Лимит кадров · {}",
+            if o.translation == local::Translation::Original {
+                "Штатный"
+            } else if o.compact {
+                "Компактный"
+            } else {
+                "Обычный"
+            },
+            local::FPS[o.fps]
+        ),
+        format!(
+            "Графика · {}     Профиль · {}",
+            graphics::NAMES[s.gfx.renderer],
+            graphics::PROFILES[s.gfx.profile]
+        ),
+        format!(
+            "Плагины · {}",
+            if plugins.is_empty() {
+                "Нет"
+            } else {
+                &plugins
+            }
+        ),
+    ] {
+        panel = panel.child(body(&text, 19. * k).w(720. * k))
+    }
+    panel.child(body(
+        "Проверьте выбор и нажмите «Применить изменения» внизу окна.",
+        16. * k,
+    ))
+}

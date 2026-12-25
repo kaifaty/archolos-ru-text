@@ -1,0 +1,31 @@
+[package]
+name = "archolos-launcher"
+version = "0.2.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+rune = { path = ".rune-src/crates/rune", default-features = false, features = ["cpu-boot","embedded-sans","png","jpeg","headless","uber-shaders","metal-backend","metal-wgsl-compiler","windows-media","native-file-dialog"] }
+sha2 = "0.10"
+ureq = "3"
+zip = { version = "2", default-features=false, features=["deflate"] }
+serde_json = "1"
+image = {version="0.25",default-features=false,features=["png","jpeg"]}
+
+tempfile="3"
+flate2="1"
+
+[target."cfg(windows)".dependencies]
+winreg = "0.55"
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.archolos-launcher]
+opt-level = 1
+
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+
+[profile.dev.package.image]
+opt-level = 3

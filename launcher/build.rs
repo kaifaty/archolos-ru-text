@@ -1,0 +1,41 @@
+use std::{env, fs, path::PathBuf, process::Command};
+
+fn main() {
+    println!("cargo:rerun-if-changed=../installer/Archolos.ico");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    let icon = PathBuf::from("../installer/Archolos.ico");
+    fs::copy(
+        if icon.is_file() {
+            icon
+        } else {
+            PathBuf::from("Archolos.ico")
+        },
+        out.join("Archolos.ico"),
+    )
+    .unwrap();
+    fs::write(out.join("launcher.rc"), "1 ICON \"Archolos.ico\"\r\n").unwrap();
+    let kits =
+        PathBuf::from(env::var_os("ProgramFiles(x86)").unwrap()).join(r"Windows Kits\10\bin");
+    let rc = fs::read_dir(kits)
+        .expect("Windows SDK required")
+        .flatten()
+        .map(|d| d.path().join("x64/rc.exe"))
+        .filter(|p| p.is_file())
+        .max()
+        .expect("Windows SDK rc.exe required");
+    assert!(
+        Command::new(rc)
+            .current_dir(&out)
+            .args(["/nologo", "/fo", "launcher.res", "launcher.rc"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    println!(
+        "cargo:rustc-link-arg-bin=archolos-launcher={}",
+        out.join("launcher.res").display()
+    );
+}

@@ -12,3 +12,5 @@ __pycache__/
 *.ogg
 /.venv/
 /installer/*.exe
+/launcher/target/
+/launcher/.rune-src/
