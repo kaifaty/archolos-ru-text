@@ -833,7 +833,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     root.child(
         body(
             if s.note.is_empty() {
-                "Архолос   /   Лаунчер 0.2.0"
+                concat!("Архолос   /   Лаунчер ", env!("CARGO_PKG_VERSION"))
             } else {
                 &s.note
             },
