@@ -84,6 +84,8 @@ const PLUGS: [(&str, &str); plugins::COUNT] = [
     ),
 ];
 struct State {
+    checking: bool,
+    postponed: bool,
     external_renderer: bool,
     offer: Option<delivery::Asset>,
     bg: Pixels,
@@ -302,7 +304,17 @@ impl State {
         }
         true
     }
+    fn pending(&self) -> bool {
+        self.todo.count() != 0 || self.choices.iter().any(|&v| v)
+    }
     fn update(&mut self) {
+        if self.checking || self.worker.is_some() {
+            return;
+        }
+        if self.offer.is_some() && self.pending() {
+            self.note = "Сначала примените или отмените изменения".into();
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         files::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
         self.worker = Some(rx);
@@ -348,6 +360,8 @@ impl State {
             })
             .or_else(game::detect);
         let mut s = State {
+            checking: false,
+            postponed: false,
             external_renderer: false,
             offer: None,
             bg: pixels(include_bytes!("../assets/harbor.png")).unwrap(),
@@ -562,14 +576,29 @@ fn home(s: &State, w: f32, h: f32, k: f32) -> El {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (w, h) = cx.window_size();
     let k = (w / 1120.).min(h / 630.).clamp(0.45, 1.5);
+    let screen = if !s.errors.is_empty() {
+        "errors".to_string()
+    } else if s.worker.is_some() {
+        "progress".to_string()
+    } else {
+        format!("page-{}", s.page)
+    };
+    let fade = rune::Curve::tween(0.18, rune::Easing::EASE_OUT);
+    let page = content(s, w, h, k)
+        .key(screen)
+        .transition(rune::Transition::opacity())
+        .transition_motion(fade, fade)
+        .instant_changes();
+    el().w_full()
+        .h_full()
+        .pixels_fit(&s.bg, rune::SurfaceFit::Fill)
+        .child(el().w_full().h_full().dissolve().child(page))
+}
+fn content(s: &State, w: f32, h: f32, k: f32) -> El {
     if s.page == 6 {
         return gallery::compare(s, w, h, k);
     }
-    let mut root = el()
-        .w_full()
-        .h_full()
-        .center()
-        .pixels_fit(&s.bg, rune::SurfaceFit::Fill);
+    let mut root = el().w_full().h_full().center();
     if !s.errors.is_empty() {
         return root.child(
             col()
@@ -735,7 +764,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
                 }))
                 .child(button("Загрузка с GitHub",330.*k,35.*k,|s,_|s.bundle=None))
                 .child(button(if s.todo.shortcut{"Создать ярлык · выбрано"}else{"Ярлык на рабочем столе"},415.*k,36.*k,|s,_|{s.todo.restore=false;s.todo.shortcut = !s.todo.shortcut}))
-                .child(button(if s.offer.is_some(){"Установить обновление"}else{"Проверить обновления"},380.*k,36.*k,|s,_|s.update()))
+                .child(button(if s.checking{"Ищем обновления…"}else if s.offer.is_some(){"Установить обновление"}else{"Проверить обновления"},380.*k,36.*k,|s,_|s.update()))
                 .child(button("Откатить установку",350.*k,36.*k,|s,_|s.page=7)),
         };
         pane = pane.child(section);
@@ -830,6 +859,32 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         );
         return root;
     }
+    if matches!(s.page, 0 | 5) && !s.postponed && s.offer.is_some() && !s.pending() {
+        return root.child(
+            row()
+                .key("update-offer")
+                .size(w, 46. * k)
+                .absolute(0., h - 46. * k)
+                .center()
+                .gap(18. * k)
+                .fill(c("#1d1413"))
+                .border(1., c("#795943"))
+                .child(body("Доступна новая версия лаунчера", 17. * k))
+                .child(
+                    button(
+                        "Обновить и перезапустить",
+                        310. * k,
+                        34. * k,
+                        |s, _| s.update(),
+                    )
+                    .fill(c("#531714"))
+                    .border(1., c(GOLD)),
+                )
+                .child(button("Позже", 110. * k, 34. * k, |s, _| {
+                    s.postponed = true
+                })),
+        );
+    }
     root.child(
         body(
             if s.note.is_empty() {
@@ -843,7 +898,7 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     )
 }
 fn main() {
-    rune::run(AppSpec::<State> {
+    let app = rune::App::new(AppSpec::<State> {
         setup: Some(|s, w| {
             s.wake = Some(w);
             delivery::ready()
@@ -896,6 +951,25 @@ fn main() {
         ],
         ..AppSpec::new("Архолос — Лаунчер", (1120., 630.), State::init, view)
     });
+    let app =
+        app.prewarm_effects(rune::PrewarmEffects::ISOLATION | rune::PrewarmEffects::PLUS_LIGHTER);
+    let handle = app.handle();
+    app.on_ready(move |_| {
+        let handle = handle.clone();
+        handle.update_if(|s, _| {
+            s.checking = true;
+            s.page == 4
+        });
+        std::thread::spawn(move || {
+            let offer = delivery::update(None).ok().flatten();
+            handle.update_if(move |s, _| {
+                s.checking = false;
+                s.offer = offer;
+                s.page == 4 || s.offer.is_some()
+            });
+        });
+    })
+    .run();
 }
 
 fn review(s: &State, k: f32) -> El {

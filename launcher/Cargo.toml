@@ -1,11 +1,11 @@
 [package]
 name = "archolos-launcher"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 publish = false
 
 [dependencies]
-rune = { path = ".rune-src/crates/rune", default-features = false, features = ["cpu-boot","embedded-sans","png","jpeg","headless","uber-shaders","metal-backend","metal-wgsl-compiler","windows-media","native-file-dialog"] }
+rune = { path = ".rune-src/crates/rune", default-features = false, features = ["cpu-boot","embedded-sans","png","jpeg","headless","layer-effects","metal-backend","metal-wgsl-compiler","windows-media","native-file-dialog"] }
 sha2 = "0.10"
 ureq = "3"
 zip = { version = "2", default-features=false, features=["deflate"] }
