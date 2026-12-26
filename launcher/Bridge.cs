@@ -7,7 +7,7 @@ using System.Threading;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Windows.Forms;
-[assembly: AssemblyVersion("2.0.1.34")]
+[assembly: AssemblyVersion("2.0.1.35")]
 static class Bridge {
     const string Name="Archolos-Launcher.exe";
     static string Digest(string file) {
@@ -33,7 +33,7 @@ static class Bridge {
                 try {
                     ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
                     using(var client=new WebClient())
-                        client.DownloadFile("https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.1.27583160.34/"+Name,temp);
+                        client.DownloadFile("https://github.com/kaifaty/archolos-ru-text/releases/download/v2.0.1.27583160.35/"+Name,temp);
                     Check(Digest(temp)==expected,"Не совпала контрольная сумма лаунчера.");
                     File.Move(temp,exe);
                 } finally { if(File.Exists(temp)) File.Delete(temp); }

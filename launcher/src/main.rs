@@ -37,7 +37,7 @@ struct Outcome {
     choices: [bool; plugins::COUNT],
     note: String,
 }
-use game::Game;
+use game::{Game, GameError};
 use rune::{AppSpec, Color, Cursor, Cx, El, Pixels, TextStyle, Tx, col, el, row, text};
 use std::path::{Path, PathBuf};
 const NAV: [&str; 4] = ["Локализация", "Графика", "Плагины", "Настройки"];
@@ -105,6 +105,7 @@ struct State {
     gfx: Graphics,
     bundle: Option<PathBuf>,
     wizard: bool,
+    steam_help: Option<(&'static str, &'static str)>,
     errors: Vec<String>,
     error_index: usize,
     states: [Status; plugins::COUNT],
@@ -173,12 +174,19 @@ impl State {
         if self.worker.is_some() {
             return;
         }
-        if !self.todo.restore
-            && !matches!(Game::inspect(&game.root),Ok(now) if now.root==game.root && now.store==game.store)
-        {
-            self.errors = vec!["Установка изменилась. Выберите папку повторно.".into()];
-            self.error_index = 0;
-            return;
+        if !self.todo.restore {
+            match Game::inspect(&game.root) {
+                Ok(now) if now.root == game.root && now.store == game.store => {}
+                Err(GameError::Steam(title, steps)) => {
+                    self.steam_help = Some((title, steps));
+                    return;
+                }
+                _ => {
+                    self.errors = vec!["Установка изменилась. Выберите папку повторно.".into()];
+                    self.error_index = 0;
+                    return;
+                }
+            }
         }
         let root = game.root.clone();
         let states = self.states;
@@ -387,6 +395,7 @@ impl State {
             gfx: Graphics::default(),
             bundle: None,
             wizard: false,
+            steam_help: None,
             errors: vec![],
             error_index: 0,
         };
@@ -457,7 +466,10 @@ impl State {
                 } else {
                     self.page = 4
                 }
-                self.note = msg
+                match msg {
+                    GameError::Steam(title, steps) => self.steam_help = Some((title, steps)),
+                    GameError::Other(message) => self.note = message,
+                }
             }
         }
     }
@@ -553,7 +565,11 @@ fn home(s: &State, w: f32, h: f32, k: f32) -> El {
                                 s.started = Some(std::time::Instant::now());
                                 "Запрос на запуск отправлен".into()
                             }
-                            Err(e) => e,
+                            Err(GameError::Steam(title, steps)) => {
+                                s.steam_help = Some((title, steps));
+                                return;
+                            }
+                            Err(GameError::Other(e)) => e,
                         }
                     } else {
                         browse(s, tx)
@@ -576,7 +592,7 @@ fn home(s: &State, w: f32, h: f32, k: f32) -> El {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (w, h) = cx.window_size();
     let k = (w / 1120.).min(h / 630.).clamp(0.45, 1.5);
-    let screen = if !s.errors.is_empty() {
+    let screen = if s.steam_help.is_some() || !s.errors.is_empty() {
         "errors".to_string()
     } else if s.worker.is_some() {
         "progress".to_string()
@@ -599,6 +615,20 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
         return gallery::compare(s, w, h, k);
     }
     let mut root = el().w_full().h_full().center();
+    if let Some((reason, steps)) = s.steam_help {
+        return root.child(
+            col().size(860. * k, 380. * k).center().gap(24. * k)
+                .fill(c("#17120f")).border(1., c(GOLD))
+                .child(title(reason, 25. * k))
+                .child(body(steps, 19. * k).w(750. * k))
+                .child(button("Открыть свойства игры в Steam", 440. * k, 39. * k, |s, _| {
+                    if game::steam_properties().is_err() {
+                        s.steam_help = Some(("Не удалось открыть Steam", "Запустите Steam. В библиотеке нажмите правой кнопкой на Архолос и выберите «Свойства»."));
+                    }
+                }).fill(c("#531714")).border(1., c(GOLD)))
+                .child(button("Назад", 210. * k, 38. * k, |s,_| s.steam_help = None))
+        );
+    }
     if !s.errors.is_empty() {
         return root.child(
             col()
