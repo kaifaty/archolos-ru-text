@@ -41,15 +41,28 @@ pub fn libraries(steam: &Path) -> Vec<PathBuf> {
     folders
 }
 pub fn locate(steam: &Path) -> Option<PathBuf> {
-    libraries(steam).into_iter().find_map(|dir| {
+    let mut fallback = None;
+    for dir in libraries(steam) {
         let apps = dir.join("steamapps");
-        let s = fs::read_to_string(apps.join(ACF)).ok()?;
-        let name = value(&s, "installdir")?;
+        let Ok(s) = fs::read_to_string(apps.join(ACF)) else {
+            continue;
+        };
+        let Some(name) = value(&s, "installdir") else {
+            continue;
+        };
         if name.is_empty() || name.contains(['/', '\\', ':']) || matches!(name, "." | "..") {
-            return None;
+            continue;
         }
-        Some(apps.join("common").join(name))
-    })
+        let root = apps.join("common").join(name);
+        if Game::inspect_root(&root).is_ok_and(|g| g.store == Store::Steam) {
+            return Some(root);
+        }
+        // Keep a useful error if none of the libraries has a complete installation.
+        if fallback.is_none() || root.join("System/Gothic2.exe").is_file() {
+            fallback = Some(root);
+        }
+    }
+    fallback
 }
 #[cfg(windows)]
 pub fn detect() -> Option<PathBuf> {
@@ -175,9 +188,46 @@ pub fn empty_russian(root: &Path) -> bool {
             .contains(r#""1467451"{"manifest""9090212941722485628""#)
         && validate_steam(root, &s).is_ok()
 }
+fn matches_install(root: &Path, acf: &str) -> bool {
+    value(acf, "appid") == Some("1467450")
+        && value(acf, "installdir").is_some_and(|d| {
+            root.file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(d)
+        })
+}
+
+pub fn diagnostic_version(root: &Path) -> String {
+    if let Some(acf) = root
+        .ancestors()
+        .nth(2)
+        .and_then(|p| fs::read_to_string(p.join(ACF)).ok())
+        .filter(|s| matches_install(root, s))
+        && let Some(id) = value(&acf, "buildid").and_then(|v| v.parse::<u64>().ok())
+    {
+        return format!("Steam, сборка {id}");
+    }
+    if let Some(info) = fs::read(root.join(GOG)).ok()
+        && let Ok(json) = serde_json::from_slice::<serde_json::Value>(
+            info.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&info),
+        )
+        && json["gameId"] == "1565201708"
+        && let Some(v) = json["version"].as_str().filter(|v| {
+            !v.is_empty() && v.len() <= 32 && v.bytes().all(|c| c.is_ascii_digit() || c == b'.')
+        })
+    {
+        return format!("GOG {v}");
+    }
+    "не определена".into()
+}
+
 impl Game {
     pub fn inspect(root: &Path) -> Result<Self, GameError> {
-        let root = locate(root).unwrap_or_else(|| root.to_owned());
+        Self::inspect_root(locate(root).as_deref().unwrap_or(root))
+    }
+
+    fn inspect_root(root: &Path) -> Result<Self, GameError> {
         if !root.is_absolute() {
             return Err(GameError::Other("Укажите полный путь к игре".into()));
         }
@@ -188,14 +238,7 @@ impl Game {
             .filter(|p| p.is_file());
         let store = if let Some(file) = manifest {
             let acf = fs::read_to_string(file).map_err(|e| e.to_string())?;
-            if value(&acf, "appid") != Some("1467450")
-                || !value(&acf, "installdir").is_some_and(|s| {
-                    root.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .eq_ignore_ascii_case(s)
-                })
-            {
+            if !matches_install(root, &acf) {
                 return Err(GameError::Steam(
                     "Папка не совпадает с библиотекой Steam",
                     "В свойствах игры откройте «Установленные файлы» → «Обзор». Выберите в лаунчере эту папку с каталогами Data и System.",
@@ -212,7 +255,7 @@ impl Game {
                     "Откройте «Загрузки» в Steam и дождитесь завершения установки или обновления Архолоса. Затем снова выберите папку игры.",
                 ));
             }
-            validate_steam(&root, &acf)?;
+            validate_steam(root, &acf)?;
             Store::Steam
         } else {
             match fs::read(root.join(GOG)) {
@@ -247,7 +290,10 @@ impl Game {
                 return Err(GameError::Other(format!("В папке игры отсутствует {name}")));
             }
         }
-        Ok(Self { root, store })
+        Ok(Self {
+            root: root.to_owned(),
+            store,
+        })
     }
     pub fn label(&self) -> &'static str {
         match self.store {
@@ -321,8 +367,9 @@ mod tests {
             fs::write(f, []).unwrap()
         }
         assert_eq!(Game::inspect(&root).unwrap().store, Store::Folder);
-        fs::write(root.join(GOG), r#"{"gameId":"1565201708"}"#).unwrap();
+        fs::write(root.join(GOG), r#"{"gameId":"1565201708","version":"2.0"}"#).unwrap();
         assert_eq!(Game::inspect(&root).unwrap().store, Store::Gog);
+        assert_eq!(diagnostic_version(&root), "GOG 2.0");
         let acf = dir.path().join("steamapps").join(ACF);
         let s = r#""appid" "1467450"
 "installdir" "Архолос"
@@ -341,6 +388,29 @@ mod tests {
 "1467459" { "manifest" "6845797264646423072" }"#;
         fs::write(&acf, russian).unwrap();
         assert!(empty_russian(&root));
+        let old = dir.path().join("old");
+        let apps = old.join("steamapps");
+        fs::create_dir_all(&apps).unwrap();
+        fs::write(apps.join(ACF), russian.replace("\"4\"", "\"1062\"")).unwrap();
+        fs::write(
+            apps.join("libraryfolders.vdf"),
+            format!(r#""path" "{}""#, dir.path().display()),
+        )
+        .unwrap();
+        assert_eq!(locate(&old).as_deref(), Some(root.as_path()));
+        fs::write(apps.join(ACF), russian).unwrap();
+        assert_eq!(Game::inspect(&old).unwrap().root, root);
+        fs::write(root.join("Archolos-RU-restore-GD3D11-17.8-rev.SK9.zip"), []).unwrap();
+        fs::create_dir_all(root.join("System/Autorun")).unwrap();
+        fs::write(root.join("System/Autorun/Union_QuickLoot.dll"), []).unwrap();
+        let mut state = crate::State::init();
+        state.choose(&root, false);
+        state.gfx.renderer = 4;
+        state.last_error = r"Графика · C:\Users\Private\example".into();
+        let report = state.diagnostics();
+        assert!(report.contains("Steam, сборка 27583160") && report.contains("DX11 · SK9"));
+        assert!(report.contains("QuickLoot") && !report.contains("Private"));
+
         let beta = russian
             .replace("27583160", "27582660")
             .replace("9090212941722485628", "189161924252818948")
@@ -350,5 +420,10 @@ mod tests {
         assert!(!empty_russian(&root));
         fs::write(&acf, russian.replace("6845797264646423072", "123")).unwrap();
         assert!(Game::inspect(&root).is_err());
+        state.choose(&root, false);
+        let report = state.diagnostics();
+        assert!(
+            report.contains("Неизвестный русский пакет Steam") && !report.contains("QuickLoot")
+        );
     }
 }
