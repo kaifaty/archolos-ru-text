@@ -33,6 +33,7 @@ use std::sync::{Arc, mpsc};
 struct Outcome {
     offer: Option<delivery::Asset>,
     update: bool,
+    failed: bool,
     todo: Pending,
     choices: [bool; plugins::COUNT],
     note: String,
@@ -105,6 +106,9 @@ struct State {
     gfx: Graphics,
     bundle: Option<PathBuf>,
     wizard: bool,
+    inspected: Option<PathBuf>,
+    last_error: String,
+    copied: Option<bool>,
     steam_help: Option<(&'static str, &'static str)>,
     errors: Vec<String>,
     error_index: usize,
@@ -178,11 +182,12 @@ impl State {
             match Game::inspect(&game.root) {
                 Ok(now) if now.root == game.root && now.store == game.store => {}
                 Err(GameError::Steam(title, steps)) => {
-                    self.steam_help = Some((title, steps));
+                    self.steam_error(title, steps);
                     return;
                 }
                 _ => {
-                    self.errors = vec!["Установка изменилась. Выберите папку повторно.".into()];
+                    self.last_error = "Установка изменилась. Выберите папку повторно.".into();
+                    self.errors = vec![self.last_error.clone()];
                     self.error_index = 0;
                     return;
                 }
@@ -256,6 +261,7 @@ impl State {
             let _ = send.send(Outcome {
                 offer: None,
                 update: false,
+                failed: !errors.is_empty(),
                 todo,
                 choices,
                 note,
@@ -273,6 +279,12 @@ impl State {
         };
         self.worker = None;
         files::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
+        self.copied = None;
+        match &result {
+            Ok(o) if o.failed => self.last_error = o.note.clone(),
+            Err(_) => self.last_error = "Операция прервана".into(),
+            _ => {}
+        }
         if let Ok(o) = &result
             && o.update
         {
@@ -332,7 +344,9 @@ impl State {
         let accept = self.offer.take();
         std::thread::spawn(move || {
             let mut offer = None;
-            let note = match delivery::update(accept) {
+            let result = delivery::update(accept);
+            let failed = result.is_err();
+            let note = match result {
                 Ok(Some(item)) => {
                     offer = Some(item);
                     "Новая версия доступна".into()
@@ -346,6 +360,7 @@ impl State {
                 todo,
                 offer,
                 update: true,
+                failed,
             });
             if let Some(w) = wake {
                 w()
@@ -360,13 +375,6 @@ impl State {
                 .nth(1)
                 .map(PathBuf::from)
         };
-        let path = option("--game")
-            .or_else(|| {
-                prefs()
-                    .and_then(|p| std::fs::read_to_string(p).ok())
-                    .map(PathBuf::from)
-            })
-            .or_else(game::detect);
         let mut s = State {
             checking: false,
             postponed: false,
@@ -395,12 +403,31 @@ impl State {
             gfx: Graphics::default(),
             bundle: None,
             wizard: false,
+            inspected: None,
+            last_error: String::new(),
+            copied: None,
             steam_help: None,
             errors: vec![],
             error_index: 0,
         };
-        if let Some(p) = path {
-            s.choose(&p, false)
+        if let Some(path) = option("--game") {
+            s.choose(&path, false);
+        } else {
+            let saved = prefs()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .map(PathBuf::from);
+            if let Some(path) = &saved {
+                s.choose(path, false);
+            }
+            if s.game.is_none()
+                && let Some(path) = game::detect()
+            {
+                if saved.is_none() {
+                    s.choose(&path, false);
+                } else if Game::inspect(&path).is_ok() {
+                    s.choose(&path, true);
+                }
+            }
         }
         if let Some(p) = option("--media").or_else(|| {
             std::env::current_exe()
@@ -415,7 +442,75 @@ impl State {
             .is_some_and(|p| p.join("Archolos-60-vs-120.mp4").is_file());
         s
     }
+    fn steam_error(&mut self, title: &'static str, steps: &'static str) {
+        self.last_error = title.into();
+        self.steam_help = Some((title, steps));
+        self.copied = None;
+    }
+
+    fn diagnostics(&self) -> String {
+        let version = self
+            .inspected
+            .as_deref()
+            .map(game::diagnostic_version)
+            .unwrap_or_else(|| "не определена".into());
+        let mut report = format!(
+            "Архолос · Лаунчер {} ({}/{})\nВерсия игры: {version}\n",
+            env!("CARGO_PKG_VERSION"),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        if let Some(game) = &self.game {
+            let g = graphics::detect(&game.root);
+            let renderer = if g.renderer == 0 && game.root.join("System/ddraw.dll").is_file() {
+                "Сторонний ddraw.dll"
+            } else {
+                graphics::NAMES[g.renderer]
+            };
+            let mut active = Vec::new();
+            for ((name, _), status) in PLUGS.iter().zip(self.states) {
+                match status {
+                    Status::Off => (),
+                    Status::On => active.push(name.to_string()),
+                    Status::External => active.push(format!("{name} (сторонний или недоступен)")),
+                    Status::Repair => active.push(format!("{name} (требует восстановления)")),
+                }
+            }
+            report.push_str(&format!(
+                "Установка: {}\nГрафика: {renderer}{}\nПлагины Union: {}\n",
+                game.status(),
+                if g.dxvk { " + DXVK" } else { "" },
+                if active.is_empty() {
+                    "не обнаружены".into()
+                } else {
+                    active.join(", ")
+                }
+            ));
+        } else {
+            report.push_str("Игра не выбрана. Графика и плагины не проверены.\n");
+        }
+        // Never copy raw paths, download URLs or multiline system error details.
+        let error = self.last_error.lines().next().unwrap_or("нет");
+        let safe = if error.contains(['/', '\\', '@', '?', '=']) {
+            error
+                .split_once(" · ")
+                .map(|(component, _)| component)
+                .filter(|c| !c.contains(['/', '\\', '@', '?', '=']))
+                .unwrap_or("подробности скрыты")
+        } else {
+            error
+        };
+        report.push_str(&format!(
+            "Последняя ошибка лаунчера: {}",
+            safe.chars().take(250).collect::<String>()
+        ));
+        report
+    }
     fn choose(&mut self, path: &Path, save: bool) {
+        self.copied = None;
+        self.steam_help = None;
+        self.inspected = Some(game::locate(path).unwrap_or_else(|| path.to_owned()));
+        self.last_error.clear();
         match Game::inspect(path) {
             Ok(game) => {
                 self.note.clear();
@@ -467,8 +562,11 @@ impl State {
                     self.page = 4
                 }
                 match msg {
-                    GameError::Steam(title, steps) => self.steam_help = Some((title, steps)),
-                    GameError::Other(message) => self.note = message,
+                    GameError::Steam(title, steps) => self.steam_error(title, steps),
+                    GameError::Other(message) => {
+                        self.last_error = message.clone();
+                        self.note = message;
+                    }
                 }
             }
         }
@@ -514,6 +612,18 @@ fn button(t: &str, w: f32, h: f32, f: impl Fn(&mut State, &mut Tx) + 'static) ->
         .hover_border(c(GOLD))
         .on_press(f)
         .child(title(t, h * 0.52))
+}
+fn diagnostic_button(s: &State, k: f32) -> El {
+    let label = match s.copied {
+        None => "Скопировать диагностику",
+        Some(true) => "Диагностика скопирована",
+        Some(false) => "Ошибка копирования · Повторить",
+    };
+    button(label, 390. * k, 36. * k, |s, tx| {
+        tx.copy_then(s.diagnostics(), |s: &mut State, result, _| {
+            s.copied = Some(result.is_ok())
+        });
+    })
 }
 fn home(s: &State, w: f32, h: f32, k: f32) -> El {
     let status = s
@@ -566,10 +676,13 @@ fn home(s: &State, w: f32, h: f32, k: f32) -> El {
                                 "Запрос на запуск отправлен".into()
                             }
                             Err(GameError::Steam(title, steps)) => {
-                                s.steam_help = Some((title, steps));
+                                s.steam_error(title, steps);
                                 return;
                             }
-                            Err(GameError::Other(e)) => e,
+                            Err(GameError::Other(e)) => {
+                                s.last_error = format!("Запуск · {e}");
+                                e
+                            }
                         }
                     } else {
                         browse(s, tx)
@@ -599,16 +712,12 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
     } else {
         format!("page-{}", s.page)
     };
-    let fade = rune::Curve::tween(0.18, rune::Easing::EASE_OUT);
-    let page = content(s, w, h, k)
-        .key(screen)
-        .transition(rune::Transition::opacity())
-        .transition_motion(fade, fade)
-        .instant_changes();
+    // Keep the motion boundary mounted while replacing the entire keyed page.
     el().w_full()
         .h_full()
         .pixels_fit(&s.bg, rune::SurfaceFit::Fill)
-        .child(el().w_full().h_full().dissolve().child(page))
+        .instant_changes()
+        .child(content(s, w, h, k).key(screen))
 }
 fn content(s: &State, w: f32, h: f32, k: f32) -> El {
     if s.page == 6 {
@@ -626,7 +735,7 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                         s.steam_help = Some(("Не удалось открыть Steam", "Запустите Steam. В библиотеке нажмите правой кнопкой на Архолос и выберите «Свойства»."));
                     }
                 }).fill(c("#531714")).border(1., c(GOLD)))
-                .child(button("Назад", 210. * k, 38. * k, |s,_| s.steam_help = None))
+                .child(row().center().gap(12.*k).child(diagnostic_button(s,k)).child(button("Назад", 180. * k, 38. * k, |s,_| {s.steam_help = None; s.copied=None;})))
         );
     }
     if !s.errors.is_empty() {
@@ -652,12 +761,21 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                     38. * k,
                     |s, _| s.error_index = (s.error_index + 1) % s.errors.len(),
                 ))
-                .child(button(
-                    "Вернуться к выбору",
-                    310. * k,
-                    38. * k,
-                    |s, _| s.errors.clear(),
-                )),
+                .child(
+                    row()
+                        .center()
+                        .gap(12. * k)
+                        .child(diagnostic_button(s, k))
+                        .child(button(
+                            "Вернуться к выбору",
+                            310. * k,
+                            38. * k,
+                            |s, _| {
+                                s.errors.clear();
+                                s.copied = None;
+                            },
+                        )),
+                ),
         );
     }
     if s.worker.is_some() {
@@ -776,7 +894,7 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                 )
             }
             _ => col()
-                .gap(18. * k)
+                .gap(11. * k)
                 .center()
                 .child(
                     body(
@@ -795,6 +913,7 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                 .child(button("Загрузка с GitHub",330.*k,35.*k,|s,_|s.bundle=None))
                 .child(button(if s.todo.shortcut{"Создать ярлык · выбрано"}else{"Ярлык на рабочем столе"},415.*k,36.*k,|s,_|{s.todo.restore=false;s.todo.shortcut = !s.todo.shortcut}))
                 .child(button(if s.checking{"Ищем обновления…"}else if s.offer.is_some(){"Установить обновление"}else{"Проверить обновления"},380.*k,36.*k,|s,_|s.update()))
+                .child(diagnostic_button(s,k))
                 .child(button("Откатить установку",350.*k,36.*k,|s,_|s.page=7)),
         };
         pane = pane.child(section);
@@ -826,6 +945,7 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
         } else {
             nav = nav.child(button("Назад", 245. * k, 40. * k, |s, _| {
                 s.page = 0;
+                s.copied = None;
                 s.note.clear()
             }));
         }
@@ -981,8 +1101,6 @@ fn main() {
         ],
         ..AppSpec::new("Архолос — Лаунчер", (1120., 630.), State::init, view)
     });
-    let app =
-        app.prewarm_effects(rune::PrewarmEffects::ISOLATION | rune::PrewarmEffects::PLUS_LIGHTER);
     let handle = app.handle();
     app.on_ready(move |_| {
         let handle = handle.clone();
