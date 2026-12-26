@@ -15,7 +15,15 @@ const KEYS: &str = "ArcholosKeys.patch";
 const SETTINGS: [&str; 2] = ["Gothic.ini", "SystemPack.ini"];
 pub const FPS: [&str; 4] = ["60", "90", "120", "0"];
 const BODY: &str = "spawnRemoveNpcOnlyIfEmpty";
-const TEXT: [&str; 4] = [ASSETS[6].1, WIDEMENU, MANAORIGINAL, MANAWIDE];
+// Keep 0.2.2 layouts as local upgrade and rollback sources.
+const TEXT: [&str; 6] = [
+    ASSETS[6].1,
+    QUICK_WIDE,
+    MANAORIGINAL,
+    QUICK_MANA,
+    WIDEMENU,
+    MANAWIDE,
+];
 const COMMUNITY: [&str; 4] = [
     "crowdin",
     "crowdin-wide",
@@ -28,6 +36,8 @@ fn crowdin_index(row: &[String]) -> Option<usize> {
 }
 const MAP: &[u8] = include_bytes!("../assets/maps.data");
 const LABELS: &[u8] = include_bytes!("../assets/keys.table");
+// MENUITEM_LOAD_SLOT0 follows slot 20 and uses Gothic's GAME/useQuickSaveKeys visibility rule.
+const QUICK: &[u8] = include_bytes!("../assets/quick.delta");
 const DELTA: &[u8] = include_bytes!("../assets/menu.delta");
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Translation {
@@ -92,7 +102,7 @@ pub fn detect(root: &Path) -> Options {
                         continue;
                     }
                     o.wide = cols.get(3) != Some(&"original");
-                    o.mana = matches!(cols[2], MANAORIGINAL | MANAWIDE)
+                    o.mana = matches!(cols[2], MANAORIGINAL | MANAWIDE | QUICK_MANA)
                 }
             }
         }
@@ -184,31 +194,41 @@ fn variant(i: usize, h: &str) -> bool {
             _ => false,
         }
 }
+fn menu_delta(b: &mut Vec<u8>, mut ops: &[u8], forward: bool) {
+    let mut shift = 0isize;
+    while !ops.is_empty() {
+        let p = u32::from_le_bytes(ops[..4].try_into().unwrap()) as usize;
+        let pos = if forward {
+            p.wrapping_add_signed(shift)
+        } else {
+            p
+        };
+        let (x, y) = (ops[4] as usize, ops[5] as usize);
+        let (n, data) = if forward {
+            (x, &ops[6 + x..6 + x + y])
+        } else {
+            (y, &ops[6..6 + x])
+        };
+        b.splice(pos..pos + n, data.iter().copied());
+        shift += y as isize - x as isize;
+        ops = &ops[6 + x + y..];
+    }
+}
 fn transform(i: usize, b: &mut Vec<u8>, o: Options) -> Result {
     let h = hash(b);
     if i == 6 {
         let target = usize::from(o.wide) + 2 * usize::from(o.mana);
         ensure(TEXT.contains(&h.as_str()), "Неизвестная версия меню")?;
-        if matches!(h.as_str(), WIDEMENU | MANAWIDE) != o.wide {
-            let mut ops = DELTA;
-            let mut shift = 0isize;
-            while !ops.is_empty() {
-                let p = u32::from_le_bytes(ops[..4].try_into().unwrap()) as usize;
-                let pos = if o.wide {
-                    p.wrapping_add_signed(shift)
-                } else {
-                    p
-                };
-                let (x, y) = (ops[4] as usize, ops[5] as usize);
-                let (n, data) = if o.wide {
-                    (x, &ops[6 + x..6 + x + y])
-                } else {
-                    (y, &ops[6..6 + x])
-                };
-                b.splice(pos..pos + n, data.iter().copied());
-                shift += y as isize - x as isize;
-                ops = &ops[6 + x + y..];
-            }
+        let quick = matches!(h.as_str(), QUICK_WIDE | QUICK_MANA);
+        let wide = quick || matches!(h.as_str(), WIDEMENU | MANAWIDE);
+        if quick && !o.wide {
+            menu_delta(b, QUICK, false);
+        }
+        if wide != o.wide {
+            menu_delta(b, DELTA, o.wide);
+        }
+        if !quick && o.wide {
+            menu_delta(b, QUICK, true);
         }
         b[37397701] = if o.mana { 216 } else { 217 };
         ensure(hash(b) == TEXT[target], "Не удалось проверить меню")
