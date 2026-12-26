@@ -174,16 +174,24 @@ impl Game {
             }
             validate_steam(&root, &acf)?;
             Store::Steam
-        } else if root.join(GOG).exists() {
-            let info: serde_json::Value =
-                serde_json::from_slice(&fs::read(root.join(GOG)).map_err(|e| e.to_string())?)
-                    .map_err(|e| e.to_string())?;
-            if info["gameId"] != "1565201708" {
-                return Err("Проверьте версию игры GOG".into());
-            }
-            Store::Gog
         } else {
-            Store::Folder
+            match fs::read(root.join(GOG)) {
+                Ok(bytes) => {
+                    let json = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+                    let info: serde_json::Value = serde_json::from_slice(json)
+                        .map_err(|_| format!("Некорректный {GOG}. Проверьте файлы игры в GOG."))?;
+                    if info["gameId"] != "1565201708" {
+                        return Err(format!("В {GOG} нет ID Архолоса. Проверьте папку игры."));
+                    }
+                    Store::Gog
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Store::Folder,
+                Err(_) => {
+                    return Err(format!(
+                        "Не удалось прочитать {GOG}. Проверьте доступ к файлу."
+                    ));
+                }
+            }
         };
         Ok(Self { root, store })
     }
