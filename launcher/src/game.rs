@@ -92,19 +92,57 @@ pub fn detect() -> Option<PathBuf> {
 pub fn detect() -> Option<PathBuf> {
     None
 }
-fn validate_steam(root: &Path, acf: &str) -> Result<(), String> {
+#[derive(Debug)]
+pub enum GameError {
+    Steam(&'static str, &'static str),
+    Other(String),
+}
+impl From<String> for GameError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+const VERIFY: &str = "В свойствах игры откройте «Установленные файлы» → «Проверить целостность файлов игры». Дождитесь окончания загрузки и снова выберите папку игры.";
+const PUBLIC: &str = "В свойствах игры откройте «Версии и бета-версии» и выберите основную версию Архолоса 2.0. Дождитесь обновления и снова выберите папку игры. Язык менять не нужно.";
+
+pub fn steam_properties() -> std::io::Result<()> {
+    if !cfg!(windows) {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    std::process::Command::new("explorer.exe")
+        .arg("steam://gameproperties/1467450")
+        .spawn()
+        .map(|_| ())
+}
+
+fn validate_steam(root: &Path, acf: &str) -> Result<(), GameError> {
     let en = root.join("Data/KM_ScriptsEN.mod").exists();
     let pl = root.join("Data/KM_ScriptsPL.mod").exists();
     let compact = acf.split_whitespace().collect::<String>();
     let has =
         |id: &str, manifest: &str| compact.contains(&format!(r#""{id}"{{"manifest""{manifest}""#));
+    if value(acf, "buildid") == Some("27561147") || value(acf, "BetaKey") == Some("v1.2.11") {
+        return Err(GameError::Steam("Выбрана версия 1.2.11", PUBLIC));
+    }
     let crowdin = value(acf, "buildid") == Some("27582660")
         && value(acf, "BetaKey") == Some("crowdin")
         && value(acf, "language") == Some("russian")
         && has("1467451", "189161924252818948")
         && has("1467459", "3746995019238733048");
     if compact.contains(r#""1467459"{"#) && !has("1467459", "6845797264646423072") && !crowdin {
-        return Err("Проверьте отдельный русский пакет Steam".into());
+        if has("1467459", "5141579198161183302") {
+            return Err(GameError::Steam(
+                "Остался русский пакет версии 1.2.11",
+                VERIFY,
+            ));
+        }
+        if has("1467459", "3746995019238733048") {
+            return Err(GameError::Steam(
+                "Пакет Crowdin не совпадает с версией игры",
+                "Откройте «Версии и бета-версии» в свойствах игры. Выберите основную версию или, для тестового перевода, ветку crowdin и русский язык. Дождитесь обновления и снова выберите папку игры.",
+            ));
+        }
+        return Err(GameError::Steam("Неизвестный русский пакет Steam", VERIFY));
     }
     for line in acf.lines() {
         if let Some(language) = value(line, "language") {
@@ -112,7 +150,12 @@ fn validate_steam(root: &Path, acf: &str) -> Result<(), String> {
                 "english" if en => {}
                 "polish" if pl => {}
                 "russian" => {}
-                _ => return Err("Язык Steam не совпадает с файлами игры".into()),
+                _ => {
+                    return Err(GameError::Steam(
+                        "Язык Steam не совпадает с файлами игры",
+                        VERIFY,
+                    ));
+                }
             }
         }
     }
@@ -133,19 +176,10 @@ pub fn empty_russian(root: &Path) -> bool {
         && validate_steam(root, &s).is_ok()
 }
 impl Game {
-    pub fn inspect(root: &Path) -> Result<Self, String> {
+    pub fn inspect(root: &Path) -> Result<Self, GameError> {
         let root = locate(root).unwrap_or_else(|| root.to_owned());
         if !root.is_absolute() {
-            return Err("Укажите полный путь к игре".into());
-        }
-        for name in [
-            "System/Gothic2.exe",
-            "System/TheChroniclesOfMyrtana.ini",
-            "Data/KM_Scripts.mod",
-        ] {
-            if !root.join(name).is_file() {
-                return Err(format!("В папке игры отсутствует {name}"));
-            }
+            return Err(GameError::Other("Укажите полный путь к игре".into()));
         }
         let manifest = root
             .ancestors()
@@ -162,7 +196,10 @@ impl Game {
                         .eq_ignore_ascii_case(s)
                 })
             {
-                return Err("Папка не совпадает с библиотекой Steam".into());
+                return Err(GameError::Steam(
+                    "Папка не совпадает с библиотекой Steam",
+                    "В свойствах игры откройте «Установленные файлы» → «Обзор». Выберите в лаунчере эту папку с каталогами Data и System.",
+                ));
             }
             if !value(&acf, "buildid").is_some_and(|id| id.parse::<u64>().is_ok_and(|n| n > 0))
                 || value(&acf, "StateFlags") != Some("4")
@@ -170,7 +207,10 @@ impl Game {
                     id != "0" && !id.is_empty() && Some(id) != value(&acf, "buildid")
                 })
             {
-                return Err("Дождитесь завершения обновления Steam".into());
+                return Err(GameError::Steam(
+                    "Установка в Steam не завершена",
+                    "Откройте «Загрузки» в Steam и дождитесь завершения установки или обновления Архолоса. Затем снова выберите папку игры.",
+                ));
             }
             validate_steam(&root, &acf)?;
             Store::Steam
@@ -181,18 +221,32 @@ impl Game {
                     let info: serde_json::Value = serde_json::from_slice(json)
                         .map_err(|_| format!("Некорректный {GOG}. Проверьте файлы игры в GOG."))?;
                     if info["gameId"] != "1565201708" {
-                        return Err(format!("В {GOG} нет ID Архолоса. Проверьте папку игры."));
+                        return Err(GameError::Other(format!(
+                            "В {GOG} нет ID Архолоса. Проверьте папку игры."
+                        )));
                     }
                     Store::Gog
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Store::Folder,
                 Err(_) => {
-                    return Err(format!(
+                    return Err(GameError::Other(format!(
                         "Не удалось прочитать {GOG}. Проверьте доступ к файлу."
-                    ));
+                    )));
                 }
             }
         };
+        for name in [
+            "System/Gothic2.exe",
+            "System/TheChroniclesOfMyrtana.ini",
+            "Data/KM_Scripts.mod",
+        ] {
+            if !root.join(name).is_file() {
+                if store == Store::Steam {
+                    return Err(GameError::Steam("Не хватает файлов Архолоса", VERIFY));
+                }
+                return Err(GameError::Other(format!("В папке игры отсутствует {name}")));
+            }
+        }
         Ok(Self { root, store })
     }
     pub fn label(&self) -> &'static str {
@@ -217,17 +271,19 @@ impl Game {
         format!("{}   ·   {}", self.label(), language)
     }
     #[cfg(windows)]
-    pub fn launch(&self) -> Result<(), String> {
+    pub fn launch(&self) -> Result<(), GameError> {
         use std::{os::windows::process::CommandExt, process::Command};
         let now = Self::inspect(&self.root)?;
         if now.store != self.store {
-            return Err("Выберите папку игры повторно".into());
+            return Err(GameError::Other("Выберите папку игры повторно".into()));
         }
         let mut cmd = if self.store == Store::Steam {
             if detect().as_deref().and_then(|p| p.canonicalize().ok())
                 != Some(self.root.canonicalize().map_err(|e| e.to_string())?)
             {
-                return Err("Steam зарегистрировал другую папку игры".into());
+                return Err(GameError::Other(
+                    "Steam зарегистрировал другую папку игры".into(),
+                ));
             }
             let mut c = Command::new("explorer.exe");
             c.arg("steam://rungameid/1467450");
@@ -241,11 +297,11 @@ impl Game {
         cmd.creation_flags(0x08000000)
             .spawn()
             .map(|_| ())
-            .map_err(|e| e.to_string())
+            .map_err(|e| GameError::Other(e.to_string()))
     }
     #[cfg(not(windows))]
-    pub fn launch(&self) -> Result<(), String> {
-        Err("Запуск игры доступен в Windows".into())
+    pub fn launch(&self) -> Result<(), GameError> {
+        Err(GameError::Other("Запуск игры доступен в Windows".into()))
     }
 }
 #[cfg(test)]
