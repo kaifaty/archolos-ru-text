@@ -34,16 +34,111 @@ pub static CANCEL: AtomicBool = AtomicBool::new(false);
 pub fn checkpoint() -> Result {
     ensure(!CANCEL.load(Ordering::Relaxed), "Операция отменена")
 }
-pub fn transfer(input: &mut impl Read, output: &mut impl Write) -> Result {
+use std::time::{Duration, Instant};
+
+pub enum Progress {
+    Component(String),
+    Stage(String),
+    Bytes(u64, u64),
+}
+
+// Only the foreground worker subscribes. Gallery downloads run on another thread.
+thread_local! {
+    static REPORT: std::cell::OnceCell<std::sync::mpsc::Sender<Progress>> = const { std::cell::OnceCell::new() };
+}
+pub fn listen(report: std::sync::mpsc::Sender<Progress>) {
+    REPORT.with(|slot| {
+        let _ = slot.set(report);
+    });
+}
+fn report(event: Progress) {
+    REPORT.with(|slot| {
+        if let Some(send) = slot.get() {
+            let _ = send.send(event);
+        }
+    });
+}
+pub fn component(name: &str) {
+    report(Progress::Component(name.into()));
+}
+pub fn phase(text: impl Into<String>) {
+    report(Progress::Stage(text.into()));
+}
+
+pub fn network_error(host: &str, error: ureq::Error) -> io::Error {
+    let reason = match error {
+        ureq::Error::Timeout(_) => "истекло время ожидания".into(),
+        ureq::Error::Io(e) if e.kind() == io::ErrorKind::TimedOut => {
+            "истекло время ожидания".into()
+        }
+        ureq::Error::StatusCode(code) => format!("HTTP {code}"),
+        ureq::Error::HostNotFound => "не удалось найти сервер (DNS)".into(),
+        ureq::Error::Io(e) => format!("соединение прервано ({})", e.kind()),
+        _ => "не удалось получить ответ сервера".into(),
+    };
+    io::Error::other(format!("{host} · {reason}"))
+}
+
+pub fn request(url: &str, offset: u64) -> Result<ureq::http::Response<ureq::Body>> {
+    checkpoint()?;
+    let host = source(url);
+    phase(format!("Подключение · {host}"));
+    let mut req = ureq::get(url).header("User-Agent", "ArcholosLauncher");
+    if offset > 0 {
+        req = req.header("Range", format!("bytes={offset}-"))
+    }
+    req.config()
+        .timeout_resolve(Some(Duration::from_secs(10)))
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_send_request(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_per_read(Some(Duration::from_secs(30)))
+        .build()
+        .call()
+        .map_err(|e| network_error(host, e))
+}
+fn source(url: &str) -> &str {
+    url.split('/').nth(2).unwrap_or("Сервер")
+}
+pub fn transfer(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    url: Option<&str>,
+    mut done: u64,
+    len: u64,
+) -> Result {
     let mut buf = vec![0; 128 * 1024];
+    let start = done;
+    let mut last = Instant::now();
+    if let Some(url) = url {
+        phase(format!("Загрузка · {}", source(url)));
+    }
+    report(Progress::Bytes(done, len));
     loop {
         checkpoint()?;
-        let n = input.read(&mut buf)?;
+        let n = input.read(&mut buf).map_err(|e| match url {
+            Some(url) => network_error(source(url), e.into()),
+            None => e,
+        })?;
         if n == 0 {
             break;
         }
         output.write_all(&buf[..n])?;
+        let first = done == start;
+        done += n as u64;
+        if first || last.elapsed() >= Duration::from_millis(150) || done == len {
+            report(Progress::Bytes(done, len));
+            last = Instant::now();
+        }
     }
+    checkpoint()?;
+    if done < len {
+        return Err(io::Error::other(format!(
+            "{} · получено {done} из {len} байт",
+            url.map(source).unwrap_or("Архив")
+        )));
+    }
+    phase("Проверка SHA-256");
     Ok(())
 }
 pub fn download(path: &Path, url: &str, len: u64, digest: &str) -> Result {
@@ -61,24 +156,30 @@ pub fn download(path: &Path, url: &str, len: u64, digest: &str) -> Result {
         checked(&part)?;
     }
     let offset = fs::metadata(&part).map(|m| m.len()).unwrap_or_default();
-    let mut req = ureq::get(url).header("User-Agent", "ArcholosLauncher");
-    if offset > 0 && offset < len {
-        req = req.header("Range", format!("bytes={offset}-"))
-    }
-    let mut response = req
-        .config()
-        .timeout_recv_response(Some(std::time::Duration::from_secs(60)))
-        .build()
-        .call()
-        .map_err(io::Error::other)?;
-    let append = response.status() == 206 && offset < len;
+    component(
+        path.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .trim_end_matches(".part"),
+    );
+    let offset = if offset < len { offset } else { 0 };
+    let mut response = request(url, offset)?;
+    checkpoint()?;
+    let append = response.status() == 206 && offset > 0;
+    let start = if append { offset } else { 0 };
     let mut out = fs::OpenOptions::new()
         .create(true)
         .write(true)
         .truncate(!append)
         .append(append)
         .open(&part)?;
-    transfer(&mut response.body_mut().as_reader().take(len + 1), &mut out)?;
+    transfer(
+        &mut response.body_mut().as_reader().take(len - start + 1),
+        &mut out,
+        Some(url),
+        start,
+        len,
+    )?;
     out.sync_all()?;
     drop(out);
     if fs::metadata(&part)?.len() != len || sum(&part)? != digest {
@@ -147,6 +248,7 @@ impl Batch {
         self.add(path, old, Some(tmp))
     }
     pub fn commit(self) -> Result {
+        phase("Проверка файлов игры");
         closed()?;
         let mut log = fs::File::create(self.stage().join("changes.txt"))?;
         for e in &self.edits {
@@ -167,6 +269,7 @@ impl Batch {
         closed()?;
         log.sync_all()?;
         drop(log);
+        phase("Применение изменений");
         let mut undo = vec![];
         let result = (|| -> Result {
             for (i, e) in self.edits.iter().enumerate() {

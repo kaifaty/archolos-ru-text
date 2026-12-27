@@ -26,7 +26,7 @@ fn parse(j: &serde_json::Value) -> Result<Option<Asset>> {
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(io::Error::other)?;
     ensure((4..=5).contains(&v.len()), "Неизвестный тег")?;
-    if v.as_slice() <= &[2, 0, 1, 27583160, 36][..] {
+    if v.as_slice() <= &[2, 0, 1, 27583160, 37][..] {
         return Ok(None);
     }
     let url = format!("{RELEASE}/{tag}/{NAME}");
@@ -62,10 +62,10 @@ pub fn update(accept: Option<Asset>) -> Result<Option<Asset>> {
                 .timeout_global(Some(std::time::Duration::from_secs(12)))
                 .build()
                 .call()
-                .map_err(io::Error::other)?
+                .map_err(|e| network_error("api.github.com", e))?
                 .body_mut()
                 .read_to_vec()
-                .map_err(io::Error::other)?;
+                .map_err(|e| network_error("api.github.com", e))?;
         return parse(&serde_json::from_slice(&bytes)?);
     };
     let exe = std::env::current_exe()?;
@@ -170,7 +170,7 @@ pub fn media() -> Result<PathBuf> {
     let archive = tmp.path().join("Archolos-Media.zip");
     download(
         &archive,
-        &format!("{RELEASE}/v2.0.1.27583160.36/Archolos-Media.zip"),
+        &format!("{RELEASE}/v2.0.1.27583160.37/Archolos-Media.zip"),
         24826458,
         "0fa5cfcf8fd646f6af3054286c215187fb93e9e1a5a01064ced38be9b0f8b76e",
     )?;

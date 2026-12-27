@@ -83,8 +83,60 @@ const PLUGS: [(&str, &str); plugins::COUNT] = [
         "Геймпад · zGamePad",
         "Управление героем, камерой и меню с геймпада. Есть подсказки кнопок и вибрация. Поддерживаются Xbox, DualShock 4 и DualSense. В Steam отключите Steam Input для игры. Если меняли enableJoystick в Gothic.ini, верните значение 0.",
     ),
+    (
+        "Hedin AutoQuickLoot",
+        "Быстрый сбор с цветной историей добычи. Правый Shift + Ж (;) открывает историю, правый Shift + Э (') включает и выключает автосбор. Используйте автосбор на открытой местности. Несовместим с обычным QuickLoot.",
+    ),
 ];
+#[derive(Default)]
+struct Activity {
+    events: Option<mpsc::Receiver<files::Progress>>,
+    name: String,
+    stage: String,
+    bytes: Option<(u64, u64)>,
+    changed: Option<std::time::Instant>,
+    seconds: u64,
+}
+impl Activity {
+    fn start(&mut self, name: &str) -> mpsc::Sender<files::Progress> {
+        let (send, events) = mpsc::channel();
+        *self = Self {
+            events: Some(events),
+            name: name.into(),
+            changed: Some(std::time::Instant::now()),
+            ..Default::default()
+        };
+        send
+    }
+    fn poll(&mut self, tx: &mut Tx) -> bool {
+        tx.wake_after(std::time::Duration::from_millis(200));
+        let mut dirty = false;
+        for event in self.events.iter().flat_map(|rx| rx.try_iter()) {
+            match event {
+                files::Progress::Component(name) => {
+                    self.name = name;
+                    self.stage.clear();
+                    self.bytes = None;
+                }
+                files::Progress::Stage(stage) => {
+                    self.stage = stage;
+                    self.bytes = None;
+                }
+                files::Progress::Bytes(done, total) => self.bytes = Some((done, total)),
+            }
+            dirty = true;
+        }
+        if dirty {
+            self.changed = Some(std::time::Instant::now());
+        }
+        let seconds = self.changed.map_or(0, |time| time.elapsed().as_secs());
+        let update = dirty || seconds != self.seconds;
+        self.seconds = seconds;
+        update
+    }
+}
 struct State {
+    activity: Activity,
     checking: bool,
     postponed: bool,
     external_renderer: bool,
@@ -205,9 +257,12 @@ impl State {
         files::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
         self.worker = Some(recv);
         self.wizard = false;
+        let progress = self.activity.start("Подготовка изменений");
         std::thread::spawn(move || {
+            files::listen(progress);
             let mut errors = vec![];
             if todo.restore {
+                files::component("Откат изменений");
                 let undo = (|| -> std::io::Result<()> {
                     graphics::change(&root, Graphics::default())?;
                     for (i, state) in states.iter().enumerate() {
@@ -223,7 +278,8 @@ impl State {
                 }
             }
             for (i, &mode) in GROUPS.iter().enumerate() {
-                if todo.groups[i] {
+                if todo.groups[i] && files::checkpoint().is_ok() {
+                    files::component(["Текст и настройки", "Озвучка", "Реакции", "Шрифт"][i]);
                     match local::install(&root, options, mode, bundle.as_deref()) {
                         Ok(()) => todo.groups[i] = false,
                         Err(e) => errors.push(format!(
@@ -233,25 +289,34 @@ impl State {
                     }
                 }
             }
-            if todo.graphics {
+            if todo.graphics && files::checkpoint().is_ok() {
+                files::component("Графика");
                 match graphics::change(&root, gfx) {
                     Ok(()) => todo.graphics = false,
                     Err(e) => errors.push(format!("Графика · {e}")),
                 }
             }
-            if todo.shortcut {
+            if todo.shortcut && files::checkpoint().is_ok() {
+                files::component("Ярлык");
                 match delivery::shortcut() {
                     Ok(()) => todo.shortcut = false,
                     Err(e) => errors.push(format!("Ярлык · {e}")),
                 }
             }
             for (i, pending) in choices.iter_mut().enumerate() {
-                if *pending {
+                if *pending && files::checkpoint().is_ok() {
+                    files::component(PLUGS[i].0);
                     match plugins::change(&root, i, states[i]) {
                         Ok(()) => *pending = false,
                         Err(e) => errors.push(format!("{} · {e}", PLUGS[i].0)),
                     }
                 }
+            }
+            if files::checkpoint().is_err() && (todo.count() > 0 || choices.contains(&true)) {
+                errors.retain(|message| !message.ends_with("Операция отменена"));
+                errors.push(
+                    "Операция отменена. Оставшиеся изменения можно применить повторно.".into(),
+                );
             }
             let note = if errors.is_empty() {
                 "Изменения применены".into()
@@ -271,13 +336,14 @@ impl State {
             }
         });
     }
-    fn poll(&mut self) -> bool {
+    fn poll(&mut self, tx: &mut Tx) -> bool {
         let Some(rx) = &self.worker else { return false };
         let result = match rx.try_recv() {
-            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Empty) => return self.activity.poll(tx),
             r => r,
         };
         self.worker = None;
+        self.activity = Activity::default();
         files::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
         self.copied = None;
         match &result {
@@ -288,7 +354,13 @@ impl State {
         if let Ok(o) = &result
             && o.update
         {
-            self.note = o.note.clone();
+            if o.failed {
+                self.errors = vec![o.note.clone()];
+                self.error_index = 0;
+                self.note.clear();
+            } else {
+                self.note = o.note.clone();
+            }
             self.offer = o.offer.clone();
             return true;
         }
@@ -342,7 +414,13 @@ impl State {
         let todo = self.todo;
         let choices = self.choices;
         let accept = self.offer.take();
+        let progress = self.activity.start(if accept.is_some() {
+            "Обновление лаунчера"
+        } else {
+            "Проверка обновлений"
+        });
         std::thread::spawn(move || {
+            files::listen(progress);
             let mut offer = None;
             let result = delivery::update(accept);
             let failed = result.is_err();
@@ -395,6 +473,7 @@ impl State {
             choices: [false; plugins::COUNT],
             costs: [0; plugins::COUNT],
             worker: None,
+            activity: Activity::default(),
             wake: None,
             compact: None,
             crowdin_found: false,
@@ -779,24 +858,53 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
         );
     }
     if s.worker.is_some() {
-        return root.child(
-            col()
-                .gap(20. * k)
-                .fill(c("#141211"))
-                .size(580. * k, 180. * k)
-                .center()
-                .child(title("Проверка и применение изменений…", 24. * k))
-                .child(button(
-                    if files::CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
-                        "Отмена…"
-                    } else {
-                        "Отменить загрузку"
-                    },
-                    330. * k,
-                    40. * k,
-                    |_, _| files::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed),
-                )),
-        );
+        let activity = &s.activity;
+        let mut panel = col()
+            .gap(16. * k)
+            .fill(c("#17120f"))
+            .border(1., c(GOLD))
+            .size(760. * k, 320. * k)
+            .center()
+            .child(title(&activity.name, 22. * k))
+            .child(body(&activity.stage, 18. * k));
+        if let Some((done, total)) = activity.bytes {
+            let ratio = (done as f64 / total.max(1) as f64).min(1.);
+            let (unit, scale) = if total < 1024 * 1024 {
+                ("КиБ", 1024.)
+            } else {
+                ("МиБ", 1048576.)
+            };
+            let text = format!(
+                "{}%   ·   {:.1} из {:.1} {unit}",
+                (ratio * 100.) as u32,
+                done as f64 / scale,
+                total as f64 / scale
+            );
+            panel = panel
+                .child(
+                    el().size(580. * k, 6. * k)
+                        .fill(c("#41362b"))
+                        .child(el().size(580. * k * ratio as f32, 6. * k).fill(c(GOLD))),
+                )
+                .child(body(&text, 17. * k));
+        }
+        let time = match activity.bytes {
+            Some(_) if activity.seconds >= 3 => {
+                format!("Нет новых данных уже {} с", activity.seconds)
+            }
+            Some(_) => String::new(),
+            None => format!("На этом этапе · {} с", activity.seconds),
+        };
+        return root.child(panel.child(body(&time, 15. * k)).child(button(
+            if files::CANCEL.load(std::sync::atomic::Ordering::Relaxed) {
+                "Отмена…"
+            } else {
+                "Отменить"
+            },
+            330. * k,
+            40. * k,
+            |_, _| files::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed),
+        )));
     }
     let mut pane = col()
         .size(962. * k, 548. * k)
@@ -836,7 +944,8 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                 .child(button("Подготовить откат",410.*k,44.*k,|s,_|{s.reset();s.todo.restore=true;s.page=0})),
             3 => {
                 let mut menu = col().gap(4. * k);
-                for (i, (name, _)) in PLUGS.iter().enumerate() {
+                for i in [0, plugins::AUTO_LOOT].into_iter().chain((1..PLUGS.len()).filter(|&i| i != plugins::AUTO_LOOT)) {
+                    let name = PLUGS[i].0;
                     let label = format!(
                         "{}{}",
                         if s.choices[i] {
@@ -861,6 +970,15 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                     body("Сначала выберите игру", 16. * k)
                 } else if s.states[i] == Status::External {
                     body("Сторонний файл. Оставим без изменений.", 16. * k)
+                } else if !s.choices[i] && s.states[i] != Status::On
+                    && let Some(other) = plugins::other_loot(i)
+                    && (matches!(s.states[other], Status::On | Status::External) || s.choices[other]) {
+                    let hint = match s.states[other] {
+                        Status::External => "Сначала отключите вручную сторонний плагин",
+                        Status::On => "Сначала отключите плагин и примените изменения",
+                        _ => "Сначала отмените выбор плагина",
+                    };
+                    body(&format!("{hint} · {}",PLUGS[other].0),16.*k).w(420.*k)
                 } else {
                     let label = if s.choices[i] {
                         "Отменить выбор"
@@ -1053,7 +1171,7 @@ fn main() {
             s.wake = Some(w);
             delivery::ready()
         }),
-        poll: Some(|s, _, _| s.poll() | s.gallery_poll()),
+        poll: Some(|s, _, tx| s.poll(tx) | s.gallery_poll()),
         on_key: Some(|s, ev, tx| {
             if s.page == 6 && ev.key == rune::Key::Escape {
                 s.close_comparison(tx);
