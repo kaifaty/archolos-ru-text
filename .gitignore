@@ -14,3 +14,4 @@ __pycache__/
 /installer/*.exe
 /launcher/target/
 /launcher/.rune-src/
+/launcher/.union-src/

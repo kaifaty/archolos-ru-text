@@ -1,5 +1,6 @@
 """Materialize the pinned Rune workspace without changing Cargo's shared sources."""
 from pathlib import Path
+import os
 import subprocess
 import sys
 import tarfile
@@ -33,3 +34,17 @@ for path in ("rune-render-core/src/upload/chunks/prepare.rs", "rune-runtime/src/
     data = file.read_bytes()
     if b".map_or_default(" in data:
         file.write_bytes(data.replace(b".map_or_default(", b".map_or_else(Default::default, "))
+
+# Compile the 32-bit Union plugin alongside the 64-bit Windows launcher.
+if sys.platform == "win32" and not os.environ.get("UNION_SDK"):
+    sdk = dest.parent / ".union-src"
+    if not sdk.exists():
+        ref = "4ae1fc51bd962e72ed2a0b1d3da92084517db996"
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(["git", "init", "-q", work], check=True)
+            subprocess.run(["git", "-C", work, "fetch", "--depth=1", "https://github.com/Gratt-5r2/UnionProject.git", ref], check=True)
+            archive = Path(work) / "sdk.tar"
+            subprocess.run(["git", "-C", work, "archive", "-o", str(archive), ref,
+                            "UnionProject/GothicAPI", "UnionProject/UnionSDK", "UnionProject/Plugin/plugin.h"], check=True)
+            with tarfile.open(archive) as tar:
+                tar.extractall(sdk, filter="data")
