@@ -10,12 +10,15 @@ mod language;
 mod local;
 mod packages;
 mod plugins;
+mod regen;
+mod regen_ui;
 use graphics::Graphics;
 use local::{Mode, Options};
 #[derive(Clone, Copy, Default)]
 struct Pending {
     groups: [bool; 4],
     graphics: bool,
+    regen: Option<regen::Config>,
     restore: bool,
     shortcut: bool,
 }
@@ -23,6 +26,7 @@ impl Pending {
     fn count(&self) -> usize {
         self.groups.iter().filter(|x| **x).count()
             + usize::from(self.graphics)
+            + usize::from(self.regen.is_some())
             + usize::from(self.restore)
             + usize::from(self.shortcut)
     }
@@ -146,6 +150,7 @@ struct State {
     page: usize,
     note: String,
     plugin: usize,
+    regen: Result<regen::Config, String>,
     hedin: Option<Pixels>,
     media: Option<PathBuf>,
     clip: Option<rune::Player>,
@@ -202,6 +207,10 @@ impl State {
         self.choices = [false; plugins::COUNT];
         self.errors.clear();
         self.note.clear();
+        self.regen = self.game.as_ref().map_or_else(
+            || Ok(regen::Config::default()),
+            |game| regen::detect(&game.root).map_err(|e| e.to_string()),
+        );
         if let Some(game) = &self.game {
             self.options = local::detect(&game.root);
             self.gfx = graphics::detect(&game.root);
@@ -247,6 +256,7 @@ impl State {
         }
         let root = game.root.clone();
         let states = self.states;
+        let installed_regen = self.regen.as_ref().ok().copied();
         let mut todo = self.todo;
         let options = self.options;
         let gfx = self.gfx;
@@ -269,6 +279,9 @@ impl State {
                         if *state == Status::On {
                             plugins::change(&root, i, *state)?
                         }
+                    }
+                    if let Some(config) = installed_regen.filter(|c| c.enabled) {
+                        regen::apply(&root, config, regen::Config::default())?;
                     }
                     local::restore(&root)
                 })();
@@ -301,6 +314,18 @@ impl State {
                 match delivery::shortcut() {
                     Ok(()) => todo.shortcut = false,
                     Err(e) => errors.push(format!("Ярлык · {e}")),
+                }
+            }
+            if let Some(config) = todo.regen
+                && files::checkpoint().is_ok()
+            {
+                files::component(regen_ui::NAME);
+                let result = installed_regen
+                    .ok_or_else(|| std::io::Error::other("Проверьте файлы регенерации"))
+                    .and_then(|expected| regen::apply(&root, expected, config));
+                match result {
+                    Ok(()) => todo.regen = None,
+                    Err(e) => errors.push(format!("{} · {e}", regen_ui::NAME)),
                 }
             }
             for (i, pending) in choices.iter_mut().enumerate() {
@@ -367,7 +392,7 @@ impl State {
         if let Some(game) = &self.game {
             let current = font::current(&game.root);
             let states = plugins::states(&game.root);
-            let saved = (self.options, self.gfx);
+            let saved = (self.options, self.gfx, self.regen.as_ref().ok().copied());
             self.reset();
             self.choices = [false; plugins::COUNT];
             if let Ok(o) = result {
@@ -386,6 +411,9 @@ impl State {
                 }
                 if self.todo.count() == 0 && !o.choices.iter().any(|x| *x) {
                     self.page = 0
+                }
+                if saved.2 != self.regen.as_ref().ok().copied() {
+                    self.todo.regen = None;
                 }
                 self.choices = std::array::from_fn(|i| o.choices[i] && states[i] == self.states[i]);
             } else {
@@ -463,6 +491,7 @@ impl State {
             page: 0,
             note: String::new(),
             plugin: 0,
+            regen: Ok(regen::Config::default()),
             hedin: None,
             media: None,
             clip: None,
@@ -547,6 +576,11 @@ impl State {
                 graphics::NAMES[g.renderer]
             };
             let mut active = Vec::new();
+            match &self.regen {
+                Ok(config) if config.enabled => active.push(regen_ui::NAME.to_owned()),
+                Err(_) => active.push(format!("{} (сторонний или недоступен)", regen_ui::NAME)),
+                _ => {}
+            }
             for ((name, _), status) in PLUGS.iter().zip(self.states) {
                 match status {
                     Status::Off => (),
@@ -636,6 +670,7 @@ impl State {
                         root: path.to_owned(),
                         store: game::Store::Recovery,
                     });
+                    self.regen = regen::detect(path).map_err(|e| e.to_string());
                     self.page = 7;
                 } else {
                     self.page = 4
@@ -943,73 +978,82 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                 .child(body("Будут отключены установленные плагины и графика, восстановлены исходные файлы и настройки игры из резервных копий. Сохранения останутся на месте.",18.*k).w(640.*k))
                 .child(button("Подготовить откат",410.*k,44.*k,|s,_|{s.reset();s.todo.restore=true;s.page=0})),
             3 => {
-                let mut menu = col().gap(4. * k);
-                for i in [0, plugins::AUTO_LOOT].into_iter().chain((1..PLUGS.len()).filter(|&i| i != plugins::AUTO_LOOT)) {
-                    let name = PLUGS[i].0;
+                let mut menu = col().gap(3. * k);
+                for i in [0, plugins::AUTO_LOOT].into_iter().chain((1..=PLUGS.len()).filter(|&i| i != plugins::AUTO_LOOT)) {
+                    let (name, pending, installed) = if i == PLUGS.len() {
+                        (regen_ui::NAME, s.todo.regen.is_some(), s.regen.as_ref().is_ok_and(|config| config.enabled))
+                    } else {
+                        (PLUGS[i].0, s.choices[i], s.states[i] == Status::On)
+                    };
                     let label = format!(
                         "{}{}",
-                        if s.choices[i] {
+                        if pending {
                             "◆  "
-                        } else if s.states[i] == Status::On {
+                        } else if installed {
                             "✓  "
                         } else {
                             ""
                         },
                         name
                     );
-                    let item = button(&label, 300. * k, 32. * k, move |s, _| s.plugin(i));
+                    let item = button(&label, 300. * k, 30. * k, move |s, _| s.plugin(i));
                     menu = menu.child(if i == s.plugin {
                         item.fill(c("#501d19")).border(1., c("#b7874e"))
                     } else {
                         item
                     })
                 }
-                let (name, desc) = PLUGS[s.plugin];
-                let i = s.plugin;
-                let action = if s.game.is_none() {
-                    body("Сначала выберите игру", 16. * k)
-                } else if s.states[i] == Status::External {
-                    body("Сторонний файл. Оставим без изменений.", 16. * k)
-                } else if !s.choices[i] && s.states[i] != Status::On
-                    && let Some(other) = plugins::other_loot(i)
-                    && (matches!(s.states[other], Status::On | Status::External) || s.choices[other]) {
-                    let hint = match s.states[other] {
-                        Status::External => "Сначала отключите вручную сторонний плагин",
-                        Status::On => "Сначала отключите плагин и примените изменения",
-                        _ => "Сначала отмените выбор плагина",
-                    };
-                    body(&format!("{hint} · {}",PLUGS[other].0),16.*k).w(420.*k)
+                let columns = row().center().gap(44. * k).child(menu);
+                if s.plugin == PLUGS.len() {
+                    columns.child(regen_ui::view(s, k))
                 } else {
-                    let label = if s.choices[i] {
-                        "Отменить выбор"
-                    } else {
-                        match s.states[i] {
-                            Status::On => "Отключить",
-                            Status::Repair => "Восстановить",
-                            _ => "Установить",
-                        }
-                    };
-                    button(label, 265. * k, 40. * k, move |s, _| {
-                        s.todo.restore=false;s.choices[i] = !s.choices[i];
-                        s.costs[i] = if s.choices[i] && s.states[i] != Status::On {
-                            plugins::needed(i)
-                        } else {
-                            0
+                    let (name, desc) = PLUGS[s.plugin];
+                    let i = s.plugin;
+                    let action = if s.game.is_none() {
+                        body("Сначала выберите игру", 16. * k)
+                    } else if s.states[i] == Status::External {
+                        body("Сторонний файл. Оставим без изменений.", 16. * k)
+                    } else if !s.choices[i] && s.states[i] != Status::On
+                        && let Some(other) = plugins::other_loot(i)
+                        && (matches!(s.states[other], Status::On | Status::External) || s.choices[other]) {
+                        let hint = match s.states[other] {
+                            Status::External => "Сначала отключите вручную сторонний плагин",
+                            Status::On => "Сначала отключите плагин и примените изменения",
+                            _ => "Сначала отмените выбор плагина",
                         };
-                        s.note.clear()
-                    })
-                };
-                let example=if matches!(i,1|2)&&let Some(img)=&s.hedin{
-                    el().size(360.*k,202.5*k).pixels(img)
-                }else{el().h(0.)};
-                row().center().gap(44. * k).child(menu).child(
-                    col()
-                        .w(420. * k)
-                        .gap(16. * k)
-                        .child(title(name, 28. * k))
-                        .child(body(desc, 17. * k).w(420. * k)).child(example)
-                        .child(action),
-                )
+                        body(&format!("{hint} · {}",PLUGS[other].0),16.*k).w(420.*k)
+                    } else {
+                        let label = if s.choices[i] {
+                            "Отменить выбор"
+                        } else {
+                            match s.states[i] {
+                                Status::On => "Отключить",
+                                Status::Repair => "Восстановить",
+                                _ => "Установить",
+                            }
+                        };
+                        button(label, 265. * k, 40. * k, move |s, _| {
+                            s.todo.restore=false;s.choices[i] = !s.choices[i];
+                            s.costs[i] = if s.choices[i] && s.states[i] != Status::On {
+                                plugins::needed(i)
+                            } else {
+                                0
+                            };
+                            s.note.clear()
+                        })
+                    };
+                    let example=if matches!(i,1|2)&&let Some(img)=&s.hedin{
+                        el().size(360.*k,202.5*k).pixels(img)
+                    }else{el().h(0.)};
+                    columns.child(
+                        col()
+                            .w(420. * k)
+                            .gap(16. * k)
+                            .child(title(name, 28. * k))
+                            .child(body(desc, 17. * k).w(420. * k)).child(example)
+                            .child(action),
+                    )
+                }
             }
             _ => col()
                 .gap(11. * k)
@@ -1166,6 +1210,8 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
     )
 }
 fn main() {
+    #[cfg(windows)]
+    rune::set_app_icon_resource(1); // Archolos.ico in build.rs
     let app = rune::App::new(AppSpec::<State> {
         setup: Some(|s, w| {
             s.wake = Some(w);
@@ -1245,6 +1291,13 @@ fn review(s: &State, k: f32) -> El {
         .enumerate()
         .filter(|(i, _)| (s.states[*i] == Status::On) ^ s.choices[*i])
         .map(|(_, x)| x.0)
+        .chain(
+            s.todo
+                .regen
+                .or_else(|| s.regen.as_ref().ok().copied())
+                .filter(|config| config.enabled)
+                .map(|_| regen_ui::NAME),
+        )
         .collect::<Vec<_>>()
         .join(", ");
     let o = s.options;

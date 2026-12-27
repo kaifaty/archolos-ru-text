@@ -505,6 +505,29 @@ mod tests {
             fs::write(root.join(p), [])?;
         }
         fs::write(root.join("System/Gothic.ini"), b"[GAME]\r\n")?;
+        use crate::regen::{self, Config};
+        let off = Config::default();
+        let on = Config {
+            enabled: true,
+            ..off
+        };
+        let custom = Config {
+            hp: 0,
+            mana: 7,
+            mana_interval: 2,
+            combat: true,
+            damage_delay: 12,
+            magic_delay: 0,
+            ..on
+        };
+        for (before, after) in [(off, on), (on, custom), (custom, off)] {
+            regen::apply(&root, before, after)?;
+            assert_eq!(regen::detect(&root)?, after);
+        }
+        let external = root.join("System/Autorun/ArcholosRegeneration.dll");
+        fs::write(&external, b"external")?;
+        assert!(regen::apply(&root, off, on).is_err());
+        assert_eq!(fs::read(external)?, b"external");
         for (i, p) in ALL.iter().enumerate().filter(|(i, p)| {
             *i < 4
                 || *i == AUTO_LOOT
