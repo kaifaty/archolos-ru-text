@@ -259,9 +259,13 @@ fn obtain(root: &Path, i: usize, zip: Option<&Path>) -> Result<PathBuf> {
         let key = format!("{}Data/{n}", if i == 5 { "Optional/" } else { "" });
         let mut item = archive.by_name(&key)?;
         ensure(item.size() == len, "Неверный размер файла в ZIP")?;
+        phase(format!("Распаковка · {n}"));
         transfer(
             &mut item.by_ref().take(len + 1),
             &mut fs::File::create(&tmp)?,
+            None,
+            0,
+            len,
         )?;
         ensure(sum(&tmp)? == h, "Проверьте версию ZIP")?;
     } else {
@@ -273,7 +277,7 @@ fn obtain(root: &Path, i: usize, zip: Option<&Path>) -> Result<PathBuf> {
         let url =
             format!("https://github.com/kaifaty/archolos-ru-text/releases/download/{tag}/{n}");
         let target = dir.join(n);
-        download(&target, &url, len, h)?;
+        download(&target, &url, len, h).map_err(|e| io::Error::other(format!("{n} · {e}")))?;
         fs::rename(target, &tmp)?;
     }
     fs::rename(tmp, &path)?;
@@ -440,6 +444,7 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
         }
         let path = target(root, n);
         let off = dir.join(format!("{n}.off"));
+        phase(format!("Проверка · {n}"));
         let live = sum(&path)?;
         let saved = sum(&off)?;
         let installed_crowdin = i == 6 && previous_crowdin.as_ref() == Some(&live);

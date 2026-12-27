@@ -3,7 +3,6 @@ use std::{
     fs,
     io::{self, Cursor, Read},
     path::{Path, PathBuf},
-    time::Duration,
 };
 struct Plugin {
     file: &'static str,
@@ -14,7 +13,18 @@ struct Plugin {
     alt_size: u64,
     alt: &'static str,
 }
-pub const COUNT: usize = 10;
+pub const COUNT: usize = 11;
+pub const AUTO_LOOT: usize = 10;
+const AUTO_HASH: &str = "18d746467ab0f25f6816209de480379d949ba6cf23dfb0c8d2b94ac89a13fe5a";
+
+pub fn other_loot(i: usize) -> Option<usize> {
+    match i {
+        0 => Some(AUTO_LOOT),
+        AUTO_LOOT => Some(0),
+        _ => None,
+    }
+}
+
 const ALL: [Plugin; COUNT] = [
     Plugin {
         file: "Union_QuickLoot.vdf",
@@ -106,6 +116,15 @@ const ALL: [Plugin; COUNT] = [
         alt_size: 1157402,
         alt: "192f5dcf3087ab47577bf7d011ef5ed651d980e5246ebc9a8d87e00c4d5f6ec0",
     },
+    Plugin {
+        file: "Hedin_Union_AutoQuickLoot.vdf",
+        dll: "Hedin_AutoQuickLoot.dll",
+        size: 1401956,
+        digest: AUTO_HASH,
+        drive: "",
+        alt_size: 1401956,
+        alt: AUTO_HASH,
+    },
 ];
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Status {
@@ -122,16 +141,13 @@ fn unpack(data: &[u8], name: &str) -> io::Result<Vec<u8>> {
 }
 fn fetch(url: &str, size: u64, digest: &str) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
-    crate::files::checkpoint()?;
-    let mut response = ureq::get(url)
-        .config()
-        .timeout_global(Some(Duration::from_secs(30)))
-        .build()
-        .call()
-        .map_err(io::Error::other)?;
+    let mut response = crate::files::request(url, 0)?;
     crate::files::transfer(
         &mut response.body_mut().as_reader().take(size + 1),
         &mut data,
+        Some(url),
+        0,
+        size,
     )?;
     ensure(
         data.len() as u64 == size && hash(&data) == digest,
@@ -301,7 +317,20 @@ impl Plugin {
         if self.verify(&file).is_ok() {
             return fs::read(file);
         }
-        let data = self.download(false).or_else(|_| self.download(true))?;
+        let data = self.download(false).or_else(|e| {
+            if self.drive.is_empty() {
+                Err(e)
+            } else {
+                crate::files::checkpoint()?;
+                crate::files::component(&format!(
+                    "{} · резервный источник",
+                    self.file.trim_end_matches(".vdf")
+                ));
+                self.download(true).map_err(|second| {
+                    io::Error::other(format!("{e}. Резервный источник · {second}"))
+                })
+            }
+        })?;
         let tmp = dir.join(format!("{}.{}.tmp", self.file, std::process::id()));
         stage(&tmp, &data)?;
         fs::rename(tmp, file)?;
@@ -327,6 +356,20 @@ impl Plugin {
             }
             return fs::remove_file(backup);
         }
+        let check_loot = || -> io::Result<()> {
+            if let Some(other) = ALL
+                .iter()
+                .position(|p| p.file == self.file)
+                .and_then(other_loot)
+            {
+                ensure(
+                    matches!(ALL[other].status(root)?, Status::Off | Status::Repair),
+                    "Сначала отключите другой QuickLoot",
+                )?;
+            }
+            Ok(())
+        };
+        check_loot()?;
         for f in [
             "Data/Union.vdf",
             "System/Union.patch",
@@ -336,10 +379,13 @@ impl Plugin {
         }
         union_enabled(root)?;
         let bytes = self.prepare(dir)?;
+        crate::files::checkpoint()?;
+        crate::files::phase("Установка плагина");
         let digest = hash(&bytes);
         ensure(self.accepts(&digest), "Кеш изменился")?;
         closed()?;
         ensure(self.status(root)? == old, "Папка игры изменилась")?;
+        check_loot()?;
         let ini = root.join("System/Gothic.ini");
         let mut undo = None;
         let gamepad = self.file == "zGamePad.vdf";
@@ -460,7 +506,9 @@ mod tests {
         }
         fs::write(root.join("System/Gothic.ini"), b"[GAME]\r\n")?;
         for (i, p) in ALL.iter().enumerate().filter(|(i, p)| {
-            *i < 4 || p.file == "zGamePad.vdf" && std::env::var_os("ARU_TEST_GAMEPAD").is_some()
+            *i < 4
+                || *i == AUTO_LOOT
+                || p.file == "zGamePad.vdf" && std::env::var_os("ARU_TEST_GAMEPAD").is_some()
         }) {
             let (file, marker) = p.paths(&root);
             let ini = root.join("System/SystemPack.ini");
@@ -484,6 +532,16 @@ mod tests {
                 assert_eq!(crate::files::get(&cfg, "ZGAMEPAD", "Enabled"), Some("1"));
                 assert_eq!(crate::files::get(&cfg, "ZGAMEPAD", "Version"), Some("1"));
             }
+            if let Some(other) = other_loot(i) {
+                assert!(
+                    ALL[other]
+                        .change(&root, Status::Off, &dir)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("QuickLoot")
+                );
+                assert_eq!(states(&root)[other], Status::Off);
+            }
             fs::remove_file(&file)?;
             assert_eq!(states(&root)[i], Status::Repair);
             p.change(&root, Status::Repair, &dir)?;
@@ -493,7 +551,17 @@ mod tests {
             fs::write(&file, b"third party")?;
             assert_eq!(states(&root)[i], Status::External);
             assert!(p.change(&root, Status::Off, &dir).is_err());
-            assert_eq!(fs::read(file)?, b"third party");
+            assert_eq!(fs::read(&file)?, b"third party");
+            if let Some(other) = other_loot(i) {
+                assert!(
+                    ALL[other]
+                        .change(&root, Status::Off, &dir)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("QuickLoot")
+                );
+            }
+            fs::remove_file(file)?;
         }
         Ok(())
     }

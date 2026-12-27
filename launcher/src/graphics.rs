@@ -351,6 +351,7 @@ pub fn change(root: &Path, mut g: Graphics) -> Result {
                 .join(format!("{}.part", name(i)));
             let (url, len, digest) = *pack;
             download(&file, &format!("https://github.com/{url}"), len, digest)?;
+            phase("Распаковка графического пакета");
             incoming.extend(unpack(&file, i)?);
             b.file(&p, Some(&file))?
         }
