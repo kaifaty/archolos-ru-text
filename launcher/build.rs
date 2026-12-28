@@ -7,7 +7,6 @@ fn main() {
     }
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     println!("cargo:rerun-if-env-changed=UNION_SDK");
-    println!("cargo:rerun-if-changed=regeneration");
     let sdk = env::var_os("UNION_SDK")
         .map(PathBuf::from)
         .unwrap_or_else(|| env::current_dir().unwrap().join(".union-src/UnionProject"));
@@ -15,16 +14,20 @@ fn main() {
         sdk.join("GothicAPI/zGothicAPI.h").is_file(),
         "Run prepare.py to install the Union SDK"
     );
-    assert!(
-        Command::new("cmd.exe")
-            .env("UNION_SDK", sdk)
-            .args(["/d", "/c", "regeneration\\build.cmd"])
-            .arg(&out)
-            .status()
-            .unwrap()
-            .success(),
-        "Failed to build Archolos Regeneration"
-    );
+    for plugin in ["regeneration", "console"] {
+        println!("cargo:rerun-if-changed={plugin}");
+        assert!(
+            Command::new("cmd.exe")
+                .env("UNION_SDK", &sdk)
+                .args(["/d", "/c"])
+                .arg(format!(r"{plugin}\build.cmd"))
+                .arg(&out)
+                .status()
+                .unwrap()
+                .success(),
+            "Failed to build {plugin}"
+        );
+    }
     let icon = PathBuf::from("../installer/Archolos.ico");
     fs::copy(
         if icon.is_file() {

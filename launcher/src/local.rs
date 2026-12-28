@@ -43,6 +43,7 @@ const DELTA: &[u8] = include_bytes!("../assets/menu.delta");
 pub enum Translation {
     Astra,
     Crowdin,
+    Testing,
     Original,
 }
 impl Translation {
@@ -50,6 +51,7 @@ impl Translation {
         match self {
             Self::Astra => "Русский · Astra",
             Self::Crowdin => "Русский · Crowdin",
+            Self::Testing => "Текст publictesting",
             Self::Original => "Исходный",
         }
     }
@@ -119,7 +121,14 @@ pub fn detect(root: &Path) -> Options {
     }
     o
 }
-fn validate(root: &Path) -> Result<&'static str> {
+fn validate(root: &Path, testing: bool) -> Result<&'static str> {
+    if testing {
+        ensure(
+            crate::game::Game::inspect_root(root)
+                .is_ok_and(|g| g.store == crate::game::Store::Testing),
+            "Проверьте установку publictesting в Steam",
+        )?;
+    }
     let d = root.join("Data");
     ensure(
         sum(&d.join("KM_Scripts.mod"))? == COMMONSCRIPTS,
@@ -128,9 +137,9 @@ fn validate(root: &Path) -> Result<&'static str> {
     let en = d.join("KM_ScriptsEN.mod");
     let pl = d.join("KM_ScriptsPL.mod");
     let lang = match (en.is_file(), pl.is_file()) {
-        (true, false) if sum(&en)? == ENGLISHSCRIPTS => "ENG",
-        (false, true) if sum(&pl)? == POLISHSCRIPTS => "POL",
-        (false, false) if crate::crowdin::native(&d)? => "RUS",
+        (true, false) if testing || sum(&en)? == ENGLISHSCRIPTS => "ENG",
+        (false, true) if testing || sum(&pl)? == POLISHSCRIPTS => "POL",
+        (false, false) if testing || crate::crowdin::native(&d)? => "RUS",
         (false, false) if crate::game::empty_russian(root) => "RUS",
         _ => {
             return Err(io::Error::other(
@@ -368,6 +377,7 @@ fn wanted(i: usize, o: Options) -> bool {
         0..=3 => o.voice != 0,
         4 => o.voice == 2,
         5 => o.voice == 2 && o.reactions,
+        6 if o.translation == Translation::Testing => false,
         _ => o.translation != Translation::Original,
     }
 }
@@ -401,7 +411,8 @@ pub fn cost(root: &Path, o: Options, m: Mode) -> u64 {
 }
 pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
     checkpoint()?;
-    let base = validate(root)?;
+    let testing = o.translation == Translation::Testing;
+    let base = validate(root, testing)?;
     let mut batch = Batch::new(root)?;
     let (dir, mut plan) = load(root)?;
     ensure(
@@ -411,7 +422,7 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
             || crate::crowdin::native(&root.join("Data"))?,
         "Нет исходного текста EN или PL",
     )?;
-    let lang = if o.translation != Translation::Original {
+    let lang = if !testing && o.translation != Translation::Original {
         "RUS"
     } else {
         base
@@ -454,7 +465,7 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
                 && (live == "-" || saved == "-"),
             &format!("Проверьте сторонний файл {n}"),
         )?;
-        let on = m == Mode::Font || wanted(i, o);
+        let on = m == Mode::Font || (wanted(i, o) && !(testing && i == 7 && base != "RUS"));
         if !on {
             record(n, "-".into(), None, &mut batch)?;
             if live != "-" {
@@ -530,13 +541,14 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
         }
     }
     if matches!(m, Mode::Text) {
-        let native = crate::crowdin::native(&root.join("Data"))?;
+        let native = testing || crate::crowdin::native(&root.join("Data"))?;
         for n in LEGACY {
-            if native
-                && matches!(
-                    n,
-                    "KM_ScriptsRU.mod" | "KM_FontsRU.mod" | "KM_LocalizationRU.mod"
-                )
+            if testing
+                || native
+                    && matches!(
+                        n,
+                        "KM_ScriptsRU.mod" | "KM_FontsRU.mod" | "KM_LocalizationRU.mod"
+                    )
             {
                 continue;
             }
@@ -556,7 +568,8 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
             h == "-" || h == hash(LABELS),
             "Сторонний ArcholosKeys.patch",
         )?;
-        if o.translation != Translation::Original
+        if !testing
+            && o.translation != Translation::Original
             && o.wide
             && root.join("Data/Union.vdf").is_file()
             && root.join("System/Union.patch").is_file()
@@ -605,7 +618,7 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
         lines += "\r\n"
     }
     batch.put(&dir.join("plan.txt"), lines.as_bytes())?;
-    validate(root)?;
+    validate(root, testing)?;
     batch.commit()
 }
 pub fn restore(root: &Path) -> Result {
@@ -796,6 +809,72 @@ mod tests {
             restore(root)?;
             assert!(crate::crowdin::native(&d)?);
             assert!(!script.exists());
+        }
+        if let Some(real) = std::env::var_os("ARU_PUBLIC_TEST") {
+            use crate::game::{Game, Store};
+            let real = PathBuf::from(real);
+            let stage = root.join("steamapps");
+            let test = stage.join("common").join(real.file_name().unwrap());
+            fs::create_dir_all(test.join("Data"))?;
+            fs::create_dir_all(test.join("System"))?;
+            for name in [
+                "System/Gothic2.exe",
+                "System/TheChroniclesOfMyrtana.ini",
+                "System/Gothic.ini",
+                "System/SystemPack.ini",
+                "vdfs.cfg",
+                "Data/KM_Scripts.mod",
+            ] {
+                fs::copy(real.join(name), test.join(name))?;
+            }
+            for n in &LEGACY[..3] {
+                fs::copy(real.join("Data").join(n), test.join("Data").join(n))?;
+            }
+            for i in 1..=6 {
+                fs::write(test.join(format!("Data/KM_Speech{i}PL.mod")), b"fixture")?
+            }
+            let name = "appmanifest_1467450.acf";
+            let acf = fs::read_to_string(real.ancestors().nth(2).unwrap().join(name))?;
+            let complete = acf
+                .lines()
+                .map(|l| {
+                    if l.trim_start().starts_with("\"StateFlags\"") {
+                        r#""StateFlags" "4""#
+                    } else if l.trim_start().starts_with("\"TargetBuildID\"") {
+                        r#""TargetBuildID" "0""#
+                    } else {
+                        l
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let file = stage.join(name);
+            for invalid in [
+                complete.replace("\"StateFlags\" \"4\"", "\"StateFlags\" \"6\""),
+                complete.replace("publictesting", "public"),
+            ] {
+                fs::write(&file, invalid)?;
+                assert!(Game::inspect(&test).is_err());
+            }
+            fs::write(&file, complete)?;
+            assert_eq!(Game::inspect(&test).unwrap().store, Store::Testing);
+            let mut state = crate::State::init();
+            state.choose(&test, false);
+            state.full();
+            assert_eq!(state.options.translation, Translation::Testing);
+            install(&test, state.options, Mode::Text, Some(&archive))?;
+            assert!(!target(&test, ASSETS[6].0).exists());
+            assert!(target(&test, ASSETS[7].0).is_file());
+            for n in &LEGACY[..3] {
+                assert_eq!(
+                    sum(&real.join("Data").join(n))?,
+                    sum(&test.join("Data").join(n))?
+                );
+            }
+            restore(&test)?;
+            assert!(!target(&test, ASSETS[7].0).exists());
+            fs::write(test.join("Data").join(LEGACY[0]), b"partial")?;
+            assert!(Game::inspect(&test).is_err());
         }
         Ok(())
     }

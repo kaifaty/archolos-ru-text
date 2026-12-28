@@ -122,7 +122,8 @@ fn voice(k: f32, selected: usize) -> El {
 pub(super) fn view(s: &State, k: f32) -> El {
     let o = s.options;
     let heading = |name: &str| title(name, 21. * k);
-    let russian = o.translation != Translation::Original;
+    let testing = s.testing();
+    let russian = !testing && o.translation != Translation::Original;
     const TRANSLATIONS: [Translation; 3] = [
         Translation::Astra,
         Translation::Crowdin,
@@ -131,29 +132,34 @@ pub(super) fn view(s: &State, k: f32) -> El {
     let left = col()
         .gap(8. * k)
         .child(heading("Текст и карты"))
-        .child(choices(
-            k,
-            &["RU · Astra", "RU · Crowdin", "Исходный"],
-            TRANSLATIONS
-                .iter()
-                .position(|t| *t == o.translation)
-                .unwrap(),
-            |s, i| {
-                s.options.translation = TRANSLATIONS[i];
-                if s.options.translation == Translation::Crowdin {
-                    s.crowdin_found = s
-                        .game
-                        .as_ref()
-                        .is_some_and(|game| crate::crowdin::source(&game.root).is_some());
-                }
-                s.group(0)
-            },
-        ))
+        .child(if testing {
+            label("Текст и меню Steam · publictesting", 17. * k, GOLD).w(WIDTH * k)
+        } else {
+            choices(
+                k,
+                &["RU · Astra", "RU · Crowdin", "Исходный"],
+                TRANSLATIONS
+                    .iter()
+                    .position(|t| *t == o.translation)
+                    .unwrap(),
+                |s, i| {
+                    s.options.translation = TRANSLATIONS[i];
+                    if s.options.translation == Translation::Crowdin {
+                        s.crowdin_found = s
+                            .game
+                            .as_ref()
+                            .is_some_and(|game| crate::crowdin::source(&game.root).is_some());
+                    }
+                    s.group(0)
+                },
+            )
+        })
         .child(label(
             match o.translation {
                 Translation::Astra => "Наш перевод с польского на русский",
                 Translation::Crowdin if !s.crowdin_found => "Нужен файл Crowdin/KM_ScriptsRU.mod",
                 Translation::Crowdin => "Текст Crowdin · меню и карты лаунчера",
+                Translation::Testing => "Скрипты тестовой ветки останутся без изменений",
                 Translation::Original => "Текст из установленной версии игры",
             },
             14. * k,
@@ -204,7 +210,11 @@ pub(super) fn view(s: &State, k: f32) -> El {
             if russian {
                 "Расширенное меню"
             } else {
-                "Расширенное меню — для русского текста"
+                if testing {
+                    "Меню задаёт publictesting"
+                } else {
+                    "Расширенное меню — для русского текста"
+                }
             },
             russian,
             o.wide,
@@ -218,7 +228,11 @@ pub(super) fn view(s: &State, k: f32) -> El {
             if russian {
                 "Всегда показывать ману"
             } else {
-                "Мана всегда видна — для русского текста"
+                if testing {
+                    "Полоску маны задаёт игра"
+                } else {
+                    "Мана всегда видна — для русского текста"
+                }
             },
             russian,
             o.mana,
@@ -285,6 +299,7 @@ pub(super) fn view(s: &State, k: f32) -> El {
                 .child(queue("Только шрифт", 178., |s| {
                     if let Some(game) = &s.game {
                         s.options = super::Options {
+                            translation: s.options.translation,
                             compact: s.options.compact,
                             ..super::local::detect(&game.root)
                         };

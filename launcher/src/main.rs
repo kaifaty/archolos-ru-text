@@ -1,4 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod console;
+mod console_ui;
 mod crowdin;
 mod delivery;
 mod files;
@@ -19,6 +21,7 @@ struct Pending {
     groups: [bool; 4],
     graphics: bool,
     regen: Option<regen::Config>,
+    console: Option<console::Config>,
     restore: bool,
     shortcut: bool,
 }
@@ -27,6 +30,7 @@ impl Pending {
         self.groups.iter().filter(|x| **x).count()
             + usize::from(self.graphics)
             + usize::from(self.regen.is_some())
+            + usize::from(self.console.is_some())
             + usize::from(self.restore)
             + usize::from(self.shortcut)
     }
@@ -151,6 +155,7 @@ struct State {
     note: String,
     plugin: usize,
     regen: Result<regen::Config, String>,
+    console: Result<console::Config, String>,
     hedin: Option<Pixels>,
     media: Option<PathBuf>,
     clip: Option<rune::Player>,
@@ -202,6 +207,9 @@ impl State {
                 .and_then(|data| pixels(&data))
         }
     }
+    fn testing(&self) -> bool {
+        self.game.as_ref().is_some_and(|g| g.store == game::Store::Testing)
+    }
     fn reset(&mut self) {
         self.todo = Pending::default();
         self.choices = [false; plugins::COUNT];
@@ -211,8 +219,17 @@ impl State {
             || Ok(regen::Config::default()),
             |game| regen::detect(&game.root).map_err(|e| e.to_string()),
         );
+        self.console = self.game.as_ref().map_or_else(
+            || Ok(console::Config::default()),
+            |game| console::detect(&game.root).map_err(|e| e.to_string()),
+        );
         if let Some(game) = &self.game {
             self.options = local::detect(&game.root);
+            if game.store == game::Store::Testing {
+                self.options.translation = local::Translation::Testing;
+                self.options.wide = false;
+                self.options.mana = false;
+            }
             self.gfx = graphics::detect(&game.root);
             self.external_renderer =
                 game.root.join("System/ddraw.dll").is_file() && self.gfx.renderer == 0;
@@ -227,6 +244,11 @@ impl State {
         self.note.clear();
     }
     fn full(&mut self) {
+        if self.testing() {
+            self.options.translation = local::Translation::Testing;
+            self.options.wide = false;
+            self.options.mana = false;
+        }
         self.group(0);
         self.group(1);
         self.group(2)
@@ -257,6 +279,7 @@ impl State {
         let root = game.root.clone();
         let states = self.states;
         let installed_regen = self.regen.as_ref().ok().copied();
+        let installed_console = self.console.as_ref().ok().copied();
         let mut todo = self.todo;
         let options = self.options;
         let gfx = self.gfx;
@@ -282,6 +305,9 @@ impl State {
                     }
                     if let Some(config) = installed_regen.filter(|c| c.enabled) {
                         regen::apply(&root, config, regen::Config::default())?;
+                    }
+                    if let Some(config) = installed_console.filter(|c| c.enabled) {
+                        console::apply(&root, config, console::Config::default())?;
                     }
                     local::restore(&root)
                 })();
@@ -326,6 +352,18 @@ impl State {
                 match result {
                     Ok(()) => todo.regen = None,
                     Err(e) => errors.push(format!("{} · {e}", regen_ui::NAME)),
+                }
+            }
+            if let Some(config) = todo.console
+                && files::checkpoint().is_ok()
+            {
+                files::component(console_ui::NAME);
+                let result = installed_console
+                    .ok_or_else(|| std::io::Error::other("Проверьте файлы консоли"))
+                    .and_then(|expected| console::apply(&root, expected, config));
+                match result {
+                    Ok(()) => todo.console = None,
+                    Err(e) => errors.push(format!("{} · {e}", console_ui::NAME)),
                 }
             }
             for (i, pending) in choices.iter_mut().enumerate() {
@@ -392,7 +430,9 @@ impl State {
         if let Some(game) = &self.game {
             let current = font::current(&game.root);
             let states = plugins::states(&game.root);
-            let saved = (self.options, self.gfx, self.regen.as_ref().ok().copied());
+            let saved = (self.options, self.gfx);
+            let regen = self.regen.as_ref().ok().copied();
+            let console = self.console.as_ref().ok().copied();
             self.reset();
             self.choices = [false; plugins::COUNT];
             if let Ok(o) = result {
@@ -412,8 +452,11 @@ impl State {
                 if self.todo.count() == 0 && !o.choices.iter().any(|x| *x) {
                     self.page = 0
                 }
-                if saved.2 != self.regen.as_ref().ok().copied() {
+                if regen != self.regen.as_ref().ok().copied() {
                     self.todo.regen = None;
+                }
+                if console != self.console.as_ref().ok().copied() {
+                    self.todo.console = None;
                 }
                 self.choices = std::array::from_fn(|i| o.choices[i] && states[i] == self.states[i]);
             } else {
@@ -492,6 +535,7 @@ impl State {
             note: String::new(),
             plugin: 0,
             regen: Ok(regen::Config::default()),
+            console: Ok(console::Config::default()),
             hedin: None,
             media: None,
             clip: None,
@@ -581,6 +625,14 @@ impl State {
                 Err(_) => active.push(format!("{} (сторонний или недоступен)", regen_ui::NAME)),
                 _ => {}
             }
+            match &self.console {
+                Ok(config) if config.enabled => active.push(format!(
+                    "{} ({} · подсказки {} · команды {})",
+                    console_ui::NAME, config.key(), config.hints, config.commands
+                )),
+                Err(_) => active.push(format!("{} (сторонний или недоступен)", console_ui::NAME)),
+                _ => {}
+            }
             for ((name, _), status) in PLUGS.iter().zip(self.states) {
                 match status {
                     Status::Off => (),
@@ -634,7 +686,7 @@ impl State {
                 {
                     self.note = format!("Не удалось запомнить папку: {e}")
                 }
-                self.crowdin_found = crowdin::source(&game.root).is_some();
+                self.crowdin_found = game.store != game::Store::Testing && crowdin::source(&game.root).is_some();
                 self.compact = font::current(&game.root);
                 self.states = plugins::states(&game.root);
                 self.choices = [false; plugins::COUNT];
@@ -671,6 +723,7 @@ impl State {
                         store: game::Store::Recovery,
                     });
                     self.regen = regen::detect(path).map_err(|e| e.to_string());
+                    self.console = console::detect(path).map_err(|e| e.to_string());
                     self.page = 7;
                 } else {
                     self.page = 4
@@ -967,7 +1020,7 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                 .child(body(&s.game.as_ref().map(|g|g.root.display().to_string()).unwrap_or_default(),16.*k).w(720.*k))
                 .child(button("Выбрать папку игры",330.*k,34.*k,browse))
                 .child(body("Рекомендуем для новой игры",22.*k))
-                .child(body("Русский текст и озвучка, обе карты, компактный шрифт и расширенное меню. DX11 с подбором профиля и лимитом 60 FPS. Плагины выбираются отдельно.",19.*k).w(640.*k))
+                .child(body(if s.testing() { "Сохраним текст и меню publictesting. Добавим русскую озвучку, компактный шрифт и DX11 с автоподбором и лимитом 60 FPS. Плагины выбираются отдельно." } else { "Русский текст и озвучка, обе карты, компактный шрифт и расширенное меню. DX11 с подбором профиля и лимитом 60 FPS. Плагины выбираются отдельно." },19.*k).w(640.*k))
                 .child(button("Выбрать рекомендованные",470.*k,44.*k,|s,_|{
                     s.wizard=true;s.options=Options::default();s.full();
                     s.gfx=Graphics{renderer:1,profile:5,..Default::default()};s.todo.graphics=true;
@@ -978,9 +1031,13 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                 .child(body("Будут отключены установленные плагины и графика, восстановлены исходные файлы и настройки игры из резервных копий. Сохранения останутся на месте.",18.*k).w(640.*k))
                 .child(button("Подготовить откат",410.*k,44.*k,|s,_|{s.reset();s.todo.restore=true;s.page=0})),
             3 => {
-                let mut menu = col().gap(3. * k);
-                for i in [0, plugins::AUTO_LOOT].into_iter().chain((1..=PLUGS.len()).filter(|&i| i != plugins::AUTO_LOOT)) {
-                    let (name, pending, installed) = if i == PLUGS.len() {
+                const REGEN: usize = PLUGS.len();
+                const CONSOLE: usize = REGEN + 1;
+                let mut menu = col().gap(2. * k);
+                for i in [0, plugins::AUTO_LOOT].into_iter().chain((1..=CONSOLE).filter(|&i| i != plugins::AUTO_LOOT)) {
+                    let (name, pending, installed) = if i == CONSOLE {
+                        (console_ui::NAME, s.todo.console.is_some(), s.console.as_ref().is_ok_and(|config| config.enabled))
+                    } else if i == REGEN {
                         (regen_ui::NAME, s.todo.regen.is_some(), s.regen.as_ref().is_ok_and(|config| config.enabled))
                     } else {
                         (PLUGS[i].0, s.choices[i], s.states[i] == Status::On)
@@ -996,7 +1053,7 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                         },
                         name
                     );
-                    let item = button(&label, 300. * k, 30. * k, move |s, _| s.plugin(i));
+                    let item = button(&label, 300. * k, 28. * k, move |s, _| s.plugin(i));
                     menu = menu.child(if i == s.plugin {
                         item.fill(c("#501d19")).border(1., c("#b7874e"))
                     } else {
@@ -1004,7 +1061,9 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                     })
                 }
                 let columns = row().center().gap(44. * k).child(menu);
-                if s.plugin == PLUGS.len() {
+                if s.plugin == CONSOLE {
+                    columns.child(console_ui::view(s, k))
+                } else if s.plugin == REGEN {
                     columns.child(regen_ui::view(s, k))
                 } else {
                     let (name, desc) = PLUGS[s.plugin];
@@ -1297,6 +1356,13 @@ fn review(s: &State, k: f32) -> El {
                 .or_else(|| s.regen.as_ref().ok().copied())
                 .filter(|config| config.enabled)
                 .map(|_| regen_ui::NAME),
+        )
+        .chain(
+            s.todo
+                .console
+                .or_else(|| s.console.as_ref().ok().copied())
+                .filter(|config| config.enabled)
+                .map(|_| console_ui::NAME),
         )
         .collect::<Vec<_>>()
         .join(", ");

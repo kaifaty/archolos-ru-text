@@ -7,6 +7,7 @@ const GOG: &str = "goggame-1565201708.info";
 #[derive(Clone, Debug, PartialEq)]
 pub enum Store {
     Steam,
+    Testing,
     Gog,
     Folder,
     Recovery,
@@ -54,7 +55,8 @@ pub fn locate(steam: &Path) -> Option<PathBuf> {
             continue;
         }
         let root = apps.join("common").join(name);
-        if Game::inspect_root(&root).is_ok_and(|g| g.store == Store::Steam) {
+        if Game::inspect_root(&root).is_ok_and(|g| matches!(g.store, Store::Steam | Store::Testing))
+        {
             return Some(root);
         }
         // Keep a useful error if none of the libraries has a complete installation.
@@ -128,6 +130,58 @@ pub fn steam_properties() -> std::io::Result<()> {
         .map(|_| ())
 }
 
+fn testing(acf: &str) -> bool {
+    value(acf, "BetaKey").is_some_and(|s| s.eq_ignore_ascii_case("publictesting"))
+}
+
+// The testing branch ships its own scripts. Check the installed depot without
+// assuming that a future test build has the same manifest or script layout.
+fn testing_russian(root: &Path, compact: &str) -> bool {
+    use std::io::Read;
+    let Some((depot, _)) = compact
+        .split_once(r#""1467459"{"#)
+        .and_then(|(_, tail)| tail.split_once('}'))
+    else {
+        return false;
+    };
+    let number = |name: &str| {
+        depot
+            .split_once(name)?
+            .1
+            .strip_prefix('"')?
+            .split('"')
+            .next()?
+            .parse::<u64>()
+            .ok()
+    };
+    let Some(manifest) = number(r#""manifest""#) else {
+        return false;
+    };
+    if matches!(
+        manifest,
+        0 | 5141579198161183302 | 3746995019238733048 | 6845797264646423072
+    ) {
+        return false;
+    }
+    let data = root.join("Data");
+    let mut total = 0u64;
+    for name in &crate::packages::LEGACY[..3] {
+        let Ok(mut f) = fs::File::open(data.join(name)) else {
+            return false;
+        };
+        let Ok(meta) = f.metadata() else { return false };
+        if !meta.is_file() || meta.len() < 296 || meta.len() > u32::MAX as u64 {
+            return false;
+        }
+        let mut header = [0; 296];
+        if f.read_exact(&mut header).is_err() || !header[256..].starts_with(b"PSVDSC_V2.00") {
+            return false;
+        }
+        total += meta.len();
+    }
+    number(r#""size""#) == Some(total)
+}
+
 fn validate_steam(root: &Path, acf: &str) -> Result<(), GameError> {
     let en = root.join("Data/KM_ScriptsEN.mod").exists();
     let pl = root.join("Data/KM_ScriptsPL.mod").exists();
@@ -137,12 +191,32 @@ fn validate_steam(root: &Path, acf: &str) -> Result<(), GameError> {
     if value(acf, "buildid") == Some("27561147") || value(acf, "BetaKey") == Some("v1.2.11") {
         return Err(GameError::Steam("Выбрана версия 1.2.11", PUBLIC));
     }
+    let public_test = testing(acf);
+    if public_test {
+        let language = value(acf, "language");
+        let ok = match language {
+            Some("russian") => !en && !pl && testing_russian(root, &compact),
+            Some("english") => en && !pl && !compact.contains(r#""1467459"{"#),
+            Some("polish") => pl && !en && !compact.contains(r#""1467459"{"#),
+            _ => false,
+        };
+        if !ok || !compact.contains(r#""1467451"{"manifest""#) {
+            return Err(GameError::Steam(
+                "Неполный языковой пакет publictesting",
+                VERIFY,
+            ));
+        }
+    }
     let crowdin = value(acf, "buildid") == Some("27582660")
         && value(acf, "BetaKey") == Some("crowdin")
         && value(acf, "language") == Some("russian")
         && has("1467451", "189161924252818948")
         && has("1467459", "3746995019238733048");
-    if compact.contains(r#""1467459"{"#) && !has("1467459", "6845797264646423072") && !crowdin {
+    if compact.contains(r#""1467459"{"#)
+        && !has("1467459", "6845797264646423072")
+        && !crowdin
+        && !public_test
+    {
         if has("1467459", "5141579198161183302") {
             return Err(GameError::Steam(
                 "Остался русский пакет версии 1.2.11",
@@ -206,7 +280,12 @@ pub fn diagnostic_version(root: &Path) -> String {
         .filter(|s| matches_install(root, s))
         && let Some(id) = value(&acf, "buildid").and_then(|v| v.parse::<u64>().ok())
     {
-        return format!("Steam, сборка {id}");
+        let branch = if testing(&acf) {
+            " · publictesting"
+        } else {
+            ""
+        };
+        return format!("Steam{branch}, сборка {id}");
     }
     if let Some(info) = fs::read(root.join(GOG)).ok()
         && let Ok(json) = serde_json::from_slice::<serde_json::Value>(
@@ -227,7 +306,7 @@ impl Game {
         Self::inspect_root(locate(root).as_deref().unwrap_or(root))
     }
 
-    fn inspect_root(root: &Path) -> Result<Self, GameError> {
+    pub(crate) fn inspect_root(root: &Path) -> Result<Self, GameError> {
         if !root.is_absolute() {
             return Err(GameError::Other("Укажите полный путь к игре".into()));
         }
@@ -256,7 +335,11 @@ impl Game {
                 ));
             }
             validate_steam(root, &acf)?;
-            Store::Steam
+            if testing(&acf) {
+                Store::Testing
+            } else {
+                Store::Steam
+            }
         } else {
             match fs::read(root.join(GOG)) {
                 Ok(bytes) => {
@@ -284,7 +367,7 @@ impl Game {
             "Data/KM_Scripts.mod",
         ] {
             if !root.join(name).is_file() {
-                if store == Store::Steam {
+                if matches!(store, Store::Steam | Store::Testing) {
                     return Err(GameError::Steam("Не хватает файлов Архолоса", VERIFY));
                 }
                 return Err(GameError::Other(format!("В папке игры отсутствует {name}")));
@@ -298,6 +381,7 @@ impl Game {
     pub fn label(&self) -> &'static str {
         match self.store {
             Store::Steam => "Steam",
+            Store::Testing => "Steam · publictesting",
             Store::Gog => "GOG",
             Store::Folder => "Папка игры",
             Store::Recovery => "Только откат",
@@ -307,6 +391,8 @@ impl Game {
         let d = self.root.join("Data");
         let language = if d.join("Archolos_RU_Text.mod").exists() {
             "Русский текст"
+        } else if self.store == Store::Testing && d.join("KM_ScriptsRU.mod").exists() {
+            "Русский текст Steam"
         } else if d.join("KM_ScriptsEN.mod").exists() {
             "Английский текст"
         } else if d.join("KM_ScriptsPL.mod").exists() {
@@ -323,7 +409,10 @@ impl Game {
         if now.store != self.store {
             return Err(GameError::Other("Выберите папку игры повторно".into()));
         }
-        let mut cmd = if self.store == Store::Steam {
+        if now.store == Store::Testing && self.root.join("Data/Archolos_RU_Text.mod").exists() {
+            return Err(GameError::Other("Откройте «Локализация» и примените текст publictesting, чтобы отключить старые скрипты.".into()));
+        }
+        let mut cmd = if matches!(self.store, Store::Steam | Store::Testing) {
             if detect().as_deref().and_then(|p| p.canonicalize().ok())
                 != Some(self.root.canonicalize().map_err(|e| e.to_string())?)
             {
