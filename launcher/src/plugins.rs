@@ -193,7 +193,7 @@ fn union_enabled(root: &Path) -> io::Result<()> {
 impl Plugin {
     fn paths(&self, root: &Path) -> (PathBuf, PathBuf) {
         (
-            root.join("Data").join(self.file),
+            root.join("Data/Plugins").join(self.file),
             root.join(format!("Archolos-RU-{}.installed", self.file)),
         )
     }
@@ -213,11 +213,17 @@ impl Plugin {
     }
     fn status(&self, root: &Path) -> io::Result<Status> {
         let (file, marker) = self.paths(root);
+        let dir = root.join("Data/Plugins");
+        if dir.try_exists()? {
+            checked(&dir)?;
+        }
+        let legacy = root.join("Data").join(self.file);
         if root.join("System/Autorun").join(self.dll).try_exists()?
-            || root.join("Data/Plugins").join(self.file).try_exists()?
+            || (legacy.try_exists()? && file.try_exists()?)
         {
             return Ok(Status::External);
         }
+        let file = if legacy.try_exists()? { legacy } else { file };
         if !marker.try_exists()? {
             return Ok(if file.try_exists()? {
                 Status::External
@@ -347,6 +353,10 @@ impl Plugin {
         let (file, marker) = self.paths(root);
         if old == Status::On {
             closed()?;
+            // Recovery and deferred migrations can still refer to the old location.
+            let legacy = root.join("Data").join(self.file);
+            let file = if legacy.try_exists()? { legacy } else { file };
+            ensure(self.status(root)? == Status::On, "Плагин изменился")?;
             let backup = marker.with_extension("removing");
             ensure(!backup.try_exists()?, "Обнаружена незавершённая операция")?;
             fs::rename(&file, &backup)?;
@@ -386,6 +396,7 @@ impl Plugin {
         closed()?;
         ensure(self.status(root)? == old, "Папка игры изменилась")?;
         check_loot()?;
+        crate::files::mkdir(&root.join("Data/Plugins"))?;
         let ini = root.join("System/Gothic.ini");
         let mut undo = None;
         let gamepad = self.file == "zGamePad.vdf";
@@ -457,6 +468,63 @@ impl Plugin {
         result
     }
 }
+// MoveFileW never replaces a competing destination. Both paths are on
+// the same volume since we reject junctions under Data.
+#[cfg(windows)]
+fn move_archive(old: &Path, new: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn MoveFileW(from: *const u16, to: *const u16) -> i32;
+    }
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (from, to) = (wide(old), wide(new));
+    // SAFETY: Both NUL-terminated buffers live until the call returns.
+    if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn move_archive(old: &Path, new: &Path) -> io::Result<()> {
+    fs::hard_link(old, new)?;
+    if let Err(e) = fs::remove_file(old) {
+        fs::remove_file(new)?;
+        return Err(e);
+    }
+    Ok(())
+}
+
+pub fn migrate(root: &Path) -> io::Result<usize> {
+    let data = root.join("Data");
+    checked(root)?;
+    checked(&data)?;
+    let mut moved = 0;
+    let mut failed = None;
+    for plugin in &ALL {
+        let old = data.join(plugin.file);
+        let (new, marker) = plugin.paths(root);
+        if !marker.try_exists()? || !old.try_exists()? {
+            continue;
+        }
+        if moved == 0 {
+            closed()?;
+            union_enabled(root)?;
+            crate::files::mkdir(&data.join("Plugins"))?;
+        }
+        // status checks the marker, hash and conflicting VDF/DLL copies.
+        if !matches!(plugin.status(root), Ok(Status::On)) || !old.try_exists()? {
+            continue;
+        }
+        match move_archive(&old, &new) {
+            Ok(()) => moved += 1,
+            Err(e) => failed = Some(io::Error::other(format!("{}: {e}", plugin.file))),
+        }
+    }
+    failed.map_or(Ok(moved), Err)
+}
+
 pub fn states(root: &Path) -> [Status; COUNT] {
     std::array::from_fn(|i| ALL[i].status(root).unwrap_or(Status::External))
 }
@@ -505,6 +573,33 @@ mod tests {
             fs::write(root.join(p), [])?;
         }
         fs::write(root.join("System/Gothic.ini"), b"[GAME]\r\n")?;
+        {
+            use crate::input::{self, Config};
+            let off = Config::default();
+            let on = Config { enabled: true, ..off };
+            let custom = Config { x: 80, y: 120, ..on };
+            let pack = root.join("System/SystemPack.ini");
+            let original = b"[MOUSE]\r\nEnableWrapper = 1 ; keep\r\n";
+            fs::write(&pack, original)?;
+            let other = root.join("Data/Union_GRawInput.vdf");
+            fs::write(&other, [])?;
+            assert!(input::apply(&root, off, on).is_err());
+            assert_eq!(fs::read(&pack)?, original);
+            fs::remove_file(other)?;
+            input::apply(&root, off, on)?;
+            assert_eq!(fs::read(&pack)?, b"[MOUSE]\r\nEnableWrapper = 0 ; keep\r\n");
+            input::apply(&root, on, custom)?;
+            assert_eq!(input::detect(&root)?, custom);
+            input::apply(&root, custom, off)?;
+            assert_eq!(input::detect(&root)?, off);
+            assert_eq!(fs::read(&pack)?, original);
+            fs::write(&pack, "[MOUSE]\r\nEnableWrapper=0\r\n")?;
+            input::apply(&root, off, on)?;
+            fs::write(&pack, original)?;
+            assert!(input::apply(&root, on, custom).is_err());
+            input::apply(&root, on, off)?;
+            assert_eq!(fs::read(&pack)?, original);
+        }
         use crate::regen::{self, Config};
         let off = Config::default();
         let on = Config {
@@ -555,7 +650,8 @@ mod tests {
         assert!(regen::apply(&root, off, on).is_err());
         assert_eq!(fs::read(external)?, b"external");
         for (i, p) in ALL.iter().enumerate().filter(|(i, p)| {
-            *i < 4
+            std::env::var_os("ARU_ALL_PLUGINS").is_some()
+                || *i < 4
                 || *i == AUTO_LOOT
                 || p.file == "zGamePad.vdf" && std::env::var_os("ARU_TEST_GAMEPAD").is_some()
         }) {
@@ -566,8 +662,8 @@ mod tests {
             fs::write(ini, "[PLUGINS]\r\nUseVDFS=1")?;
             let cached = dir.join(p.file);
             fs::copy(
-                if p.file == "zGamePad.vdf" {
-                    PathBuf::from(std::env::var_os("ARU_TEST_GAMEPAD").unwrap())
+                if p.file == "zGamePad.vdf" && let Some(pad) = std::env::var_os("ARU_TEST_GAMEPAD") {
+                    PathBuf::from(pad)
                 } else {
                     PathBuf::from(std::env::var_os("ARCHOLOS_TEST_PLUGINS").unwrap()).join(p.file)
                 },
@@ -575,6 +671,23 @@ mod tests {
             )?;
             p.verify(&cached)?;
             p.change(&root, Status::Off, &dir)?;
+            assert_eq!(states(&root)[i], Status::On);
+            assert_eq!(file, root.join("Data/Plugins").join(p.file));
+            let old = root.join("Data").join(p.file);
+            fs::rename(&file, &old)?;
+            assert_eq!(states(&root)[i], Status::On);
+            fs::write(&file, b"external")?;
+            assert_eq!(migrate(&root)?, 0);
+            assert_eq!(states(&root)[i], Status::External);
+            assert_eq!(fs::read(&file)?, b"external");
+            fs::remove_file(&file)?;
+            let digest = fs::read(&marker)?;
+            fs::write(&marker, b"unknown")?;
+            assert_eq!(migrate(&root)?, 0);
+            fs::write(&marker, digest)?;
+            assert_eq!(migrate(&root)?, 1);
+            assert_eq!(migrate(&root)?, 0);
+            assert!(!old.exists());
             assert_eq!(states(&root)[i], Status::On);
             if p.file == "zGamePad.vdf" {
                 let cfg = crate::files::ini(&root.join("System/Gothic.ini"))?;
@@ -595,8 +708,13 @@ mod tests {
             assert_eq!(states(&root)[i], Status::Repair);
             p.change(&root, Status::Repair, &dir)?;
             assert_eq!(fs::read(&file)?, fs::read(cached)?);
+            if i == 0 {
+                fs::rename(&file, &old)?;
+                fs::write(root.join("System/SystemPack.ini"), "[PLUGINS]\r\nUseVDFS=0")?;
+                assert!(migrate(&root).is_err());
+            }
             p.change(&root, Status::On, &dir)?;
-            assert!(!file.exists() && !marker.exists());
+            assert!(!old.exists() && !file.exists() && !marker.exists());
             fs::write(&file, b"third party")?;
             assert_eq!(states(&root)[i], Status::External);
             assert!(p.change(&root, Status::Off, &dir).is_err());

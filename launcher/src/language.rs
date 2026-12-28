@@ -122,8 +122,8 @@ fn voice(k: f32, selected: usize) -> El {
 pub(super) fn view(s: &State, k: f32) -> El {
     let o = s.options;
     let heading = |name: &str| title(name, 21. * k);
-    let testing = s.testing();
-    let russian = !testing && o.translation != Translation::Original;
+    let native = s.native_scripts();
+    let russian = !native && o.translation != Translation::Original;
     const TRANSLATIONS: [Translation; 3] = [
         Translation::Astra,
         Translation::Crowdin,
@@ -132,8 +132,8 @@ pub(super) fn view(s: &State, k: f32) -> El {
     let left = col()
         .gap(8. * k)
         .child(heading("Текст и карты"))
-        .child(if testing {
-            label("Текст и меню Steam · publictesting", 17. * k, GOLD).w(WIDTH * k)
+        .child(if native {
+            label("Текст и меню Steam", 17. * k, GOLD).w(WIDTH * k)
         } else {
             choices(
                 k,
@@ -159,7 +159,7 @@ pub(super) fn view(s: &State, k: f32) -> El {
                 Translation::Astra => "Наш перевод с польского на русский",
                 Translation::Crowdin if !s.crowdin_found => "Нужен файл Crowdin/KM_ScriptsRU.mod",
                 Translation::Crowdin => "Текст Crowdin · меню и карты лаунчера",
-                Translation::Testing => "Скрипты тестовой ветки останутся без изменений",
+                Translation::Steam => "Скрипты игры останутся без изменений",
                 Translation::Original => "Текст из установленной версии игры",
             },
             14. * k,
@@ -210,8 +210,8 @@ pub(super) fn view(s: &State, k: f32) -> El {
             if russian {
                 "Расширенное меню"
             } else {
-                if testing {
-                    "Меню задаёт publictesting"
+                if native {
+                    "Меню из установленной игры"
                 } else {
                     "Расширенное меню — для русского текста"
                 }
@@ -228,7 +228,7 @@ pub(super) fn view(s: &State, k: f32) -> El {
             if russian {
                 "Всегда показывать ману"
             } else {
-                if testing {
+                if native {
                     "Полоску маны задаёт игра"
                 } else {
                     "Мана всегда видна — для русского текста"
