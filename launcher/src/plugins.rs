@@ -524,6 +524,32 @@ mod tests {
             regen::apply(&root, before, after)?;
             assert_eq!(regen::detect(&root)?, after);
         }
+        {
+            use crate::console::{self, Config};
+            let off = Config::default();
+            let on = Config { enabled: true, ..off };
+            let custom = Config { grave: true, hints: false, commands: true, ..on };
+            let helper = root.join("Data/Union_MarvinHelper.vdf");
+            fs::write(&helper, [])?;
+            assert!(console::apply(&root, off, on).is_err());
+            assert_eq!(console::detect(&root)?, off);
+            fs::remove_file(helper)?;
+            console::apply(&root, off, on)?;
+            assert_eq!(console::detect(&root)?, on);
+            let ini = root.join("System/ArcholosConsole.ini");
+            let original = fs::read(&ini)?;
+            fs::write(&ini, b"[ArcholosConsole]\r\nVersion=2\r\n")?;
+            assert!(console::apply(&root, on, off).is_err());
+            fs::write(&ini, original)?;
+            console::apply(&root, on, custom)?;
+            assert_eq!(console::detect(&root)?, custom);
+            console::apply(&root, custom, off)?;
+            assert_eq!(console::detect(&root)?, off);
+            let module = root.join("System/Autorun/ArcholosConsole.dll");
+            fs::write(&module, b"external")?;
+            assert!(console::apply(&root, off, on).is_err());
+            assert_eq!(fs::read(module)?, b"external");
+        }
         let external = root.join("System/Autorun/ArcholosRegeneration.dll");
         fs::write(&external, b"external")?;
         assert!(regen::apply(&root, off, on).is_err());
