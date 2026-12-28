@@ -14,7 +14,7 @@ fn main() {
         sdk.join("GothicAPI/zGothicAPI.h").is_file(),
         "Run prepare.py to install the Union SDK"
     );
-    for plugin in ["regeneration", "console"] {
+    for plugin in ["regeneration", "console", "input"] {
         println!("cargo:rerun-if-changed={plugin}");
         assert!(
             Command::new("cmd.exe")

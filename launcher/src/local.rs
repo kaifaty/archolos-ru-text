@@ -43,7 +43,7 @@ const DELTA: &[u8] = include_bytes!("../assets/menu.delta");
 pub enum Translation {
     Astra,
     Crowdin,
-    Testing,
+    Steam,
     Original,
 }
 impl Translation {
@@ -51,7 +51,7 @@ impl Translation {
         match self {
             Self::Astra => "Русский · Astra",
             Self::Crowdin => "Русский · Crowdin",
-            Self::Testing => "Текст publictesting",
+            Self::Steam => "Текст Steam",
             Self::Original => "Исходный",
         }
     }
@@ -121,30 +121,42 @@ pub fn detect(root: &Path) -> Options {
     }
     o
 }
-fn validate(root: &Path, testing: bool) -> Result<&'static str> {
-    if testing {
+fn validate(root: &Path, native: bool, mode: Mode) -> Result<&'static str> {
+    let d = root.join("Data");
+    let common = d.join("KM_Scripts.mod");
+    let audio = matches!(mode, Mode::Voice | Mode::Reactions);
+    if native || audio {
+        let game = crate::game::Game::inspect_root(root).map_err(|e| match e {
+            crate::game::GameError::Steam(title, _) => io::Error::other(title),
+            crate::game::GameError::Other(message) => io::Error::other(message),
+        })?;
         ensure(
-            crate::game::Game::inspect_root(root)
-                .is_ok_and(|g| g.store == crate::game::Store::Testing),
-            "Проверьте установку publictesting в Steam",
+            !native || game.native_scripts(),
+            "Папка игры изменилась. Выберите её заново",
+        )?;
+        ensure(
+            crate::game::archive_size(&common).is_some(),
+            "Проверьте KM_Scripts.mod",
+        )?;
+    } else {
+        ensure(
+            sum(&common)? == COMMONSCRIPTS,
+            "Неизвестная версия скриптов. Озвучку можно установить отдельно",
         )?;
     }
-    let d = root.join("Data");
-    ensure(
-        sum(&d.join("KM_Scripts.mod"))? == COMMONSCRIPTS,
-        "Неизвестная версия Архолоса. Проверьте обновления",
-    )?;
     let en = d.join("KM_ScriptsEN.mod");
     let pl = d.join("KM_ScriptsPL.mod");
-    let lang = match (en.is_file(), pl.is_file()) {
-        (true, false) if testing || sum(&en)? == ENGLISHSCRIPTS => "ENG",
-        (false, true) if testing || sum(&pl)? == POLISHSCRIPTS => "POL",
-        (false, false) if testing || crate::crowdin::native(&d)? => "RUS",
-        (false, false) if crate::game::empty_russian(root) => "RUS",
-        _ => {
-            return Err(io::Error::other(
-                "Проверьте языковые скрипты Архолоса 2.0.1",
-            ));
+    let lang = if audio {
+        ""
+    } else {
+        match (en.is_file(), pl.is_file()) {
+            (true, false) if native || sum(&en)? == ENGLISHSCRIPTS => "ENG",
+            (false, true) if native || sum(&pl)? == POLISHSCRIPTS => "POL",
+            (false, false) if native || crate::crowdin::native(&d)? => "RUS",
+            (false, false) if crate::game::empty_russian(root) => "RUS",
+            _ => {
+                return Err(io::Error::other("Проверьте языковые скрипты Архолоса"));
+            }
         }
     };
     for i in 1..=6 {
@@ -377,7 +389,7 @@ fn wanted(i: usize, o: Options) -> bool {
         0..=3 => o.voice != 0,
         4 => o.voice == 2,
         5 => o.voice == 2 && o.reactions,
-        6 if o.translation == Translation::Testing => false,
+        6 if o.translation == Translation::Steam => false,
         _ => o.translation != Translation::Original,
     }
 }
@@ -411,8 +423,8 @@ pub fn cost(root: &Path, o: Options, m: Mode) -> u64 {
 }
 pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
     checkpoint()?;
-    let testing = o.translation == Translation::Testing;
-    let base = validate(root, testing)?;
+    let steam_text = o.translation == Translation::Steam;
+    let base = validate(root, steam_text, m)?;
     let mut batch = Batch::new(root)?;
     let (dir, mut plan) = load(root)?;
     ensure(
@@ -422,7 +434,7 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
             || crate::crowdin::native(&root.join("Data"))?,
         "Нет исходного текста EN или PL",
     )?;
-    let lang = if !testing && o.translation != Translation::Original {
+    let lang = if !steam_text && o.translation != Translation::Original {
         "RUS"
     } else {
         base
@@ -465,7 +477,7 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
                 && (live == "-" || saved == "-"),
             &format!("Проверьте сторонний файл {n}"),
         )?;
-        let on = m == Mode::Font || (wanted(i, o) && !(testing && i == 7 && base != "RUS"));
+        let on = m == Mode::Font || (wanted(i, o) && !(steam_text && i == 7 && base != "RUS"));
         if !on {
             record(n, "-".into(), None, &mut batch)?;
             if live != "-" {
@@ -541,9 +553,9 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
         }
     }
     if matches!(m, Mode::Text) {
-        let native = testing || crate::crowdin::native(&root.join("Data"))?;
+        let native = steam_text || crate::crowdin::native(&root.join("Data"))?;
         for n in LEGACY {
-            if testing
+            if steam_text
                 || native
                     && matches!(
                         n,
@@ -568,7 +580,7 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
             h == "-" || h == hash(LABELS),
             "Сторонний ArcholosKeys.patch",
         )?;
-        if !testing
+        if !steam_text
             && o.translation != Translation::Original
             && o.wide
             && root.join("Data/Union.vdf").is_file()
@@ -618,7 +630,7 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
         lines += "\r\n"
     }
     batch.put(&dir.join("plan.txt"), lines.as_bytes())?;
-    validate(root, testing)?;
+    validate(root, steam_text, m)?;
     batch.commit()
 }
 pub fn restore(root: &Path) -> Result {
@@ -701,6 +713,8 @@ mod tests {
         for i in 1..=6 {
             fs::write(root.join(format!("Data/KM_Speech{i}PL.mod")), b"fixture")?
         }
+        fs::write(root.join("System/Gothic2.exe"), [])?;
+        fs::write(root.join("System/TheChroniclesOfMyrtana.ini"), [])?;
         let archive = root.join("local.zip");
         let mut zip = zip::ZipWriter::new(fs::File::create(&archive)?);
         for i in [6, 8] {
@@ -849,19 +863,19 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join("\n");
             let file = stage.join(name);
-            for invalid in [
+            fs::write(
+                &file,
                 complete.replace("\"StateFlags\" \"4\"", "\"StateFlags\" \"6\""),
-                complete.replace("publictesting", "public"),
-            ] {
-                fs::write(&file, invalid)?;
-                assert!(Game::inspect(&test).is_err());
-            }
+            )?;
+            assert!(Game::inspect(&test).is_err());
+            fs::write(&file, complete.replace("publictesting", "public"))?;
+            assert_eq!(Game::inspect(&test).unwrap().store, Store::SteamNative);
             fs::write(&file, complete)?;
             assert_eq!(Game::inspect(&test).unwrap().store, Store::Testing);
             let mut state = crate::State::init();
             state.choose(&test, false);
             state.full();
-            assert_eq!(state.options.translation, Translation::Testing);
+            assert_eq!(state.options.translation, Translation::Steam);
             install(&test, state.options, Mode::Text, Some(&archive))?;
             assert!(!target(&test, ASSETS[6].0).exists());
             assert!(target(&test, ASSETS[7].0).is_file());
@@ -873,7 +887,62 @@ mod tests {
             }
             restore(&test)?;
             assert!(!target(&test, ASSETS[7].0).exists());
-            fs::write(test.join("Data").join(LEGACY[0]), b"partial")?;
+            // Simulate a change in the common scripts and a new Steam manifest.
+            let common = test.join("Data/KM_Scripts.mod");
+            let mut data = fs::read(&common)?;
+            data[0] ^= 1;
+            fs::write(&common, &data)?;
+            let public = format!(
+                r#""appid" "1467450"
+"installdir" "{}"
+"StateFlags" "4"
+"buildid" "27718604"
+"language" "russian"
+"1467451" {{ "manifest" "7381161278580075561" }}
+"1467459" {{ "manifest" "791552080776566272" "size" "58421252" }}"#,
+                real.file_name().unwrap().to_string_lossy()
+            );
+            fs::write(&file, public.replace("58421252", "1"))?;
+            assert!(Game::inspect(&test).is_err());
+            fs::write(&file, &public)?;
+            let scripts = test.join("Data").join(LEGACY[0]);
+            // Match the stable depot size on the disposable copy only.
+            let other: u64 = LEGACY[1..3]
+                .iter()
+                .map(|n| test.join("Data").join(n).metadata().unwrap().len())
+                .sum();
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&scripts)?
+                .set_len(58421252 - other)?;
+            let before = sum(&scripts)?;
+            assert_eq!(Game::inspect(&test).unwrap().store, Store::SteamNative);
+            state.choose(&test, false);
+            state.full();
+            assert_eq!(state.options.translation, Translation::Steam);
+            assert!(!state.options.wide && !state.options.mana);
+            if let Some(copy) = std::env::var_os("ARU_TEST_VOICE") {
+                let cache = test.join("ARU-27583160-A-download");
+                mkdir(&cache)?;
+                for &(n, _, _) in &ASSETS[..6] {
+                    fs::copy(Path::new(&copy).join(n), cache.join(format!("{n}.part")))?;
+                }
+                install(&test, state.options, Mode::Voice, Some(&archive))?;
+                for &(n, digest, _) in &ASSETS[..5] {
+                    assert_eq!(sum(&target(&test, n))?, digest);
+                }
+                assert_eq!(sum(&scripts)?, before);
+                assert_eq!(fs::read(&common)?, data);
+                restore(&test)?;
+            }
+            fs::write(&file, public.replace("791552080776566272", "123456789"))?;
+            assert!(Game::inspect(&test).unwrap().native_scripts());
+            fs::copy(source.join(ASSETS[6].0), target(&test, ASSETS[6].0))?;
+            install(&test, state.options, Mode::Text, Some(&archive))?;
+            assert_eq!(sum(&scripts)?, before);
+            assert!(!target(&test, ASSETS[6].0).exists());
+            restore(&test)?;
+            fs::write(&scripts, b"partial")?;
             assert!(Game::inspect(&test).is_err());
         }
         Ok(())

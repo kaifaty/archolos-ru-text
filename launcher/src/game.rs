@@ -8,6 +8,7 @@ const GOG: &str = "goggame-1565201708.info";
 pub enum Store {
     Steam,
     Testing,
+    SteamNative,
     Gog,
     Folder,
     Recovery,
@@ -55,7 +56,8 @@ pub fn locate(steam: &Path) -> Option<PathBuf> {
             continue;
         }
         let root = apps.join("common").join(name);
-        if Game::inspect_root(&root).is_ok_and(|g| matches!(g.store, Store::Steam | Store::Testing))
+        if Game::inspect_root(&root)
+            .is_ok_and(|g| matches!(g.store, Store::Steam | Store::Testing | Store::SteamNative))
         {
             return Some(root);
         }
@@ -134,10 +136,23 @@ fn testing(acf: &str) -> bool {
     value(acf, "BetaKey").is_some_and(|s| s.eq_ignore_ascii_case("publictesting"))
 }
 
-// The testing branch ships its own scripts. Check the installed depot without
-// assuming that a future test build has the same manifest or script layout.
-fn testing_russian(root: &Path, compact: &str) -> bool {
+// A new Steam translation is safe to keep in place, not to patch with old scripts.
+pub(crate) fn archive_size(path: &Path) -> Option<u64> {
     use std::io::Read;
+    crate::font::checked(path).ok()?;
+    let mut file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || !(296..=u32::MAX as u64).contains(&meta.len()) {
+        return None;
+    }
+    let mut header = [0; 296];
+    file.read_exact(&mut header).ok()?;
+    header[256..]
+        .starts_with(b"PSVDSC_V2.00")
+        .then_some(meta.len())
+}
+
+fn native_russian(root: &Path, compact: &str) -> bool {
     let Some((depot, _)) = compact
         .split_once(r#""1467459"{"#)
         .and_then(|(_, tail)| tail.split_once('}'))
@@ -166,23 +181,15 @@ fn testing_russian(root: &Path, compact: &str) -> bool {
     let data = root.join("Data");
     let mut total = 0u64;
     for name in &crate::packages::LEGACY[..3] {
-        let Ok(mut f) = fs::File::open(data.join(name)) else {
+        let Some(size) = archive_size(&data.join(name)) else {
             return false;
         };
-        let Ok(meta) = f.metadata() else { return false };
-        if !meta.is_file() || meta.len() < 296 || meta.len() > u32::MAX as u64 {
-            return false;
-        }
-        let mut header = [0; 296];
-        if f.read_exact(&mut header).is_err() || !header[256..].starts_with(b"PSVDSC_V2.00") {
-            return false;
-        }
-        total += meta.len();
+        total += size;
     }
     number(r#""size""#) == Some(total)
 }
 
-fn validate_steam(root: &Path, acf: &str) -> Result<(), GameError> {
+fn validate_steam(root: &Path, acf: &str) -> Result<Store, GameError> {
     let en = root.join("Data/KM_ScriptsEN.mod").exists();
     let pl = root.join("Data/KM_ScriptsPL.mod").exists();
     let compact = acf.split_whitespace().collect::<String>();
@@ -192,31 +199,16 @@ fn validate_steam(root: &Path, acf: &str) -> Result<(), GameError> {
         return Err(GameError::Steam("Выбрана версия 1.2.11", PUBLIC));
     }
     let public_test = testing(acf);
-    if public_test {
-        let language = value(acf, "language");
-        let ok = match language {
-            Some("russian") => !en && !pl && testing_russian(root, &compact),
-            Some("english") => en && !pl && !compact.contains(r#""1467459"{"#),
-            Some("polish") => pl && !en && !compact.contains(r#""1467459"{"#),
-            _ => false,
-        };
-        if !ok || !compact.contains(r#""1467451"{"manifest""#) {
-            return Err(GameError::Steam(
-                "Неполный языковой пакет publictesting",
-                VERIFY,
-            ));
-        }
-    }
     let crowdin = value(acf, "buildid") == Some("27582660")
         && value(acf, "BetaKey") == Some("crowdin")
         && value(acf, "language") == Some("russian")
         && has("1467451", "189161924252818948")
         && has("1467459", "3746995019238733048");
-    if compact.contains(r#""1467459"{"#)
-        && !has("1467459", "6845797264646423072")
-        && !crowdin
-        && !public_test
-    {
+    let language = value(acf, "language");
+    let ru = compact.contains(r#""1467459"{"#);
+    let common = compact.contains(r#""1467451"{"manifest""#);
+    let mut store = Store::Steam;
+    if ru && !has("1467459", "6845797264646423072") && !crowdin {
         if has("1467459", "5141579198161183302") {
             return Err(GameError::Steam(
                 "Остался русский пакет версии 1.2.11",
@@ -226,10 +218,41 @@ fn validate_steam(root: &Path, acf: &str) -> Result<(), GameError> {
         if has("1467459", "3746995019238733048") {
             return Err(GameError::Steam(
                 "Пакет Crowdin не совпадает с версией игры",
-                "Откройте «Версии и бета-версии» в свойствах игры. Выберите основную версию или, для тестового перевода, ветку crowdin и русский язык. Дождитесь обновления и снова выберите папку игры.",
+                VERIFY,
             ));
         }
-        return Err(GameError::Steam("Неизвестный русский пакет Steam", VERIFY));
+        if !common || language != Some("russian") || en || pl || !native_russian(root, &compact) {
+            return Err(GameError::Steam("Неполный русский пакет Steam", VERIFY));
+        }
+        store = Store::SteamNative;
+    } else if common && !ru && matches!(language, Some("english" | "polish")) {
+        let (file, digest) = if language == Some("english") {
+            ("KM_ScriptsEN.mod", crate::packages::ENGLISHSCRIPTS)
+        } else {
+            ("KM_ScriptsPL.mod", crate::packages::POLISHSCRIPTS)
+        };
+        let script = root.join("Data").join(file);
+        if en == pl || archive_size(&script).is_none() {
+            return Err(GameError::Steam("Неполный языковой пакет Steam", VERIFY));
+        }
+        if public_test
+            || crate::files::sum(&script).as_deref().ok() != Some(digest)
+            || crate::files::sum(&root.join("Data/KM_Scripts.mod"))
+                .as_deref()
+                .ok()
+                != Some(crate::packages::COMMONSCRIPTS)
+        {
+            store = Store::SteamNative;
+        }
+    }
+    if public_test {
+        if store != Store::SteamNative {
+            return Err(GameError::Steam(
+                "Неполный языковой пакет publictesting",
+                VERIFY,
+            ));
+        }
+        store = Store::Testing;
     }
     for line in acf.lines() {
         if let Some(language) = value(line, "language") {
@@ -246,7 +269,7 @@ fn validate_steam(root: &Path, acf: &str) -> Result<(), GameError> {
             }
         }
     }
-    Ok(())
+    Ok(store)
 }
 pub fn empty_russian(root: &Path) -> bool {
     let Some(p) = root.ancestors().nth(2) else {
@@ -302,6 +325,10 @@ pub fn diagnostic_version(root: &Path) -> String {
 }
 
 impl Game {
+    pub fn native_scripts(&self) -> bool {
+        matches!(self.store, Store::Testing | Store::SteamNative)
+    }
+
     pub fn inspect(root: &Path) -> Result<Self, GameError> {
         Self::inspect_root(locate(root).as_deref().unwrap_or(root))
     }
@@ -334,12 +361,7 @@ impl Game {
                     "Откройте «Загрузки» в Steam и дождитесь завершения установки или обновления Архолоса. Затем снова выберите папку игры.",
                 ));
             }
-            validate_steam(root, &acf)?;
-            if testing(&acf) {
-                Store::Testing
-            } else {
-                Store::Steam
-            }
+            validate_steam(root, &acf)?
         } else {
             match fs::read(root.join(GOG)) {
                 Ok(bytes) => {
@@ -367,7 +389,7 @@ impl Game {
             "Data/KM_Scripts.mod",
         ] {
             if !root.join(name).is_file() {
-                if matches!(store, Store::Steam | Store::Testing) {
+                if matches!(store, Store::Steam | Store::Testing | Store::SteamNative) {
                     return Err(GameError::Steam("Не хватает файлов Архолоса", VERIFY));
                 }
                 return Err(GameError::Other(format!("В папке игры отсутствует {name}")));
@@ -380,7 +402,7 @@ impl Game {
     }
     pub fn label(&self) -> &'static str {
         match self.store {
-            Store::Steam => "Steam",
+            Store::Steam | Store::SteamNative => "Steam",
             Store::Testing => "Steam · publictesting",
             Store::Gog => "GOG",
             Store::Folder => "Папка игры",
@@ -391,7 +413,7 @@ impl Game {
         let d = self.root.join("Data");
         let language = if d.join("Archolos_RU_Text.mod").exists() {
             "Русский текст"
-        } else if self.store == Store::Testing && d.join("KM_ScriptsRU.mod").exists() {
+        } else if self.native_scripts() && d.join("KM_ScriptsRU.mod").exists() {
             "Русский текст Steam"
         } else if d.join("KM_ScriptsEN.mod").exists() {
             "Английский текст"
@@ -409,10 +431,13 @@ impl Game {
         if now.store != self.store {
             return Err(GameError::Other("Выберите папку игры повторно".into()));
         }
-        if now.store == Store::Testing && self.root.join("Data/Archolos_RU_Text.mod").exists() {
-            return Err(GameError::Other("Откройте «Локализация» и примените текст publictesting, чтобы отключить старые скрипты.".into()));
+        if now.native_scripts() && self.root.join("Data/Archolos_RU_Text.mod").exists() {
+            return Err(GameError::Other("В разделе «Локализация» нажмите «Выбрать весь комплект», затем «Применить изменения». Лаунчер отключит старые скрипты.".into()));
         }
-        let mut cmd = if matches!(self.store, Store::Steam | Store::Testing) {
+        let mut cmd = if matches!(
+            self.store,
+            Store::Steam | Store::Testing | Store::SteamNative
+        ) {
             if detect().as_deref().and_then(|p| p.canonicalize().ok())
                 != Some(self.root.canonicalize().map_err(|e| e.to_string())?)
             {
@@ -511,8 +536,6 @@ mod tests {
         assert!(Game::inspect(&root).is_err());
         state.choose(&root, false);
         let report = state.diagnostics();
-        assert!(
-            report.contains("Неизвестный русский пакет Steam") && !report.contains("QuickLoot")
-        );
+        assert!(report.contains("Неполный русский пакет Steam") && !report.contains("QuickLoot"));
     }
 }
