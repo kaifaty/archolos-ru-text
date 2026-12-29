@@ -64,9 +64,12 @@ pub(super) fn view(s: &State, k: f32) -> El {
     let installed = match &s.regen {
         Ok(config) => *config,
         Err(error) => {
-            return status(&format!(
-                "Не удалось проверить плагин. Файлы останутся без изменений.\n{error}"
-            ));
+            return super::plugin_error(
+                status(&error.to_string()),
+                error,
+                super::owned::Kind::Regeneration,
+                k,
+            );
         }
     };
     let cfg = s.todo.regen.unwrap_or(installed);

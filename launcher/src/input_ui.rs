@@ -55,7 +55,14 @@ pub(super) fn view(s: &State, k: f32) -> El {
     }
     let installed = match &s.input {
         Ok(config) => *config,
-        Err(error) => return status(&format!("{error}\nФайлы останутся без изменений.")),
+        Err(error) => {
+            return super::plugin_error(
+                status(&error.to_string()),
+                error,
+                super::owned::Kind::Input,
+                k,
+            );
+        }
     };
     let cfg = s.todo.input.unwrap_or(installed);
     let toggle = button(
@@ -93,9 +100,13 @@ pub(super) fn view(s: &State, k: f32) -> El {
         .child(detail("Камера получает движения мыши напрямую от Windows. Настройте поворот и наклон отдельно."));
     if cfg.enabled {
         panel = panel
-            .child(axis(k, "По горизонтали", cfg.x, |c, v| c.x = v))
+            .child(axis(k, "По горизонтали", cfg.x, |c, v| {
+                c.x = v
+            }))
             .child(axis(k, "По вертикали", cfg.y, |c, v| c.y = v))
-            .child(detail("100% — базовая скорость плагина. Диапазон от 10 до 300% с шагом 10%."));
+            .child(detail(
+                "100% — базовая скорость плагина. Диапазон от 10 до 300% с шагом 10%.",
+            ));
     }
     panel
         .child(detail("Лаунчер отключит обработку мыши в Union на время работы плагина и вернёт прежнюю настройку при удалении."))

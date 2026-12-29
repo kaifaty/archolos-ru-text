@@ -18,7 +18,9 @@ namespace UnionCore {
 }
 #pragma comment(lib, "Shw32.lib")
 
-namespace {
+// MSVC embeds a source-path hash in RTTI for anonymous-namespace types.
+// Give Controls a stable name so /Brepro also works across checkout paths.
+namespace archolos_console {
 using std::string;
 bool grave, hints, commands, enabled;
 bool active, confirm, locked, skipList, toggleHeld, acceptHeld;
@@ -323,7 +325,10 @@ void reset() {
     catalog::reset();
     history.clear();
 }
-}
+} // namespace archolos_console
+
+using namespace archolos_console;
+
 cexport void Game_Init() {
     if (UnionCore::Union.GetEngineVersion()!=UnionCore::Gothic2Addon) return;
     wchar_t file[MAX_PATH];

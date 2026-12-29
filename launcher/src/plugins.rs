@@ -545,6 +545,52 @@ pub fn change(root: &Path, i: usize, old: Status) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn check_upgrade(
+        root: &Path,
+        kind: crate::owned::Kind,
+        first: u8,
+        detect: impl Fn() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let dll = kind.module(root);
+        let ini = kind.settings(root);
+        let current = fs::read(&dll)?;
+        let config = fs::read(&ini)?;
+        if let Some(dir) = std::env::var_os("ARU_UPGRADE_FIXTURES") {
+            for release in first..=12 {
+                let old = Path::new(&dir)
+                    .join(format!("02{release}"))
+                    .join(dll.file_name().unwrap());
+                fs::copy(&old, &dll)?;
+                detect()?;
+                crate::upgrade_plugins(root)?;
+                assert!(fs::read(&dll)? == current);
+                assert!(!kind.upgrade(root)?);
+                assert_eq!(fs::read(&ini)?, config);
+                detect()?;
+                println!("0.2.{release} {kind:?} upgrade verified");
+            }
+        }
+        let mut unknown = current.clone();
+        unknown[0] ^= 1;
+        fs::write(&dll, &unknown)?;
+        assert!(!crate::owned::missing(&detect().unwrap_err()));
+        assert!(!kind.upgrade(root)?);
+        assert!(kind.repair(root).is_err());
+        assert!(fs::read(&dll)? == unknown);
+        fs::remove_file(&dll)?;
+        assert!(crate::owned::missing(&detect().unwrap_err()));
+        assert!(!kind.upgrade(root)?);
+        fs::write(&ini, b"invalid")?;
+        assert!(!crate::owned::missing(&detect().unwrap_err()));
+        assert!(kind.repair(root).is_err());
+        assert!(!dll.exists());
+        fs::write(&ini, &config)?;
+        kind.repair(root)?;
+        assert!(fs::read(&dll)? == current);
+        assert_eq!(fs::read(&ini)?, config);
+        detect()
+    }
+
     #[test]
     #[ignore = "requires ARCHOLOS_TEST_PLUGINS"]
     fn cache_repair_and_external_file() -> io::Result<()> {
@@ -576,8 +622,15 @@ mod tests {
         {
             use crate::input::{self, Config};
             let off = Config::default();
-            let on = Config { enabled: true, ..off };
-            let custom = Config { x: 80, y: 120, ..on };
+            let on = Config {
+                enabled: true,
+                ..off
+            };
+            let custom = Config {
+                x: 80,
+                y: 120,
+                ..on
+            };
             let pack = root.join("System/SystemPack.ini");
             let original = b"[MOUSE]\r\nEnableWrapper = 1 ; keep\r\n";
             fs::write(&pack, original)?;
@@ -589,6 +642,10 @@ mod tests {
             input::apply(&root, off, on)?;
             assert_eq!(fs::read(&pack)?, b"[MOUSE]\r\nEnableWrapper = 0 ; keep\r\n");
             input::apply(&root, on, custom)?;
+            assert_eq!(input::detect(&root)?, custom);
+            check_upgrade(&root, crate::owned::Kind::Input, 10, || {
+                input::detect(&root).map(|_| ())
+            })?;
             assert_eq!(input::detect(&root)?, custom);
             input::apply(&root, custom, off)?;
             assert_eq!(input::detect(&root)?, off);
@@ -618,12 +675,26 @@ mod tests {
         for (before, after) in [(off, on), (on, custom), (custom, off)] {
             regen::apply(&root, before, after)?;
             assert_eq!(regen::detect(&root)?, after);
+            if after == custom {
+                check_upgrade(&root, crate::owned::Kind::Regeneration, 8, || {
+                    regen::detect(&root).map(|_| ())
+                })?;
+                assert_eq!(regen::detect(&root)?, custom);
+            }
         }
         {
             use crate::console::{self, Config};
             let off = Config::default();
-            let on = Config { enabled: true, ..off };
-            let custom = Config { grave: true, hints: false, commands: true, ..on };
+            let on = Config {
+                enabled: true,
+                ..off
+            };
+            let custom = Config {
+                grave: true,
+                hints: false,
+                commands: true,
+                ..on
+            };
             let helper = root.join("Data/Union_MarvinHelper.vdf");
             fs::write(&helper, [])?;
             assert!(console::apply(&root, off, on).is_err());
@@ -637,6 +708,10 @@ mod tests {
             assert!(console::apply(&root, on, off).is_err());
             fs::write(&ini, original)?;
             console::apply(&root, on, custom)?;
+            assert_eq!(console::detect(&root)?, custom);
+            check_upgrade(&root, crate::owned::Kind::Console, 9, || {
+                console::detect(&root).map(|_| ())
+            })?;
             assert_eq!(console::detect(&root)?, custom);
             console::apply(&root, custom, off)?;
             assert_eq!(console::detect(&root)?, off);
@@ -662,7 +737,9 @@ mod tests {
             fs::write(ini, "[PLUGINS]\r\nUseVDFS=1")?;
             let cached = dir.join(p.file);
             fs::copy(
-                if p.file == "zGamePad.vdf" && let Some(pad) = std::env::var_os("ARU_TEST_GAMEPAD") {
+                if p.file == "zGamePad.vdf"
+                    && let Some(pad) = std::env::var_os("ARU_TEST_GAMEPAD")
+                {
                     PathBuf::from(pad)
                 } else {
                     PathBuf::from(std::env::var_os("ARCHOLOS_TEST_PLUGINS").unwrap()).join(p.file)

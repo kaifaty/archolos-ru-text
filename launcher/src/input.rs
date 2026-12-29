@@ -1,18 +1,18 @@
 use crate::{
-    files::{Batch, bytes, get, ini, read, set, sum},
-    font::{checked, ensure, hash},
+    files::{Batch, bytes, get, ini, read, set},
+    font::{checked, ensure},
+    owned::Kind,
 };
 use std::{fs, io, path::Path};
 
 #[cfg(windows)]
-const DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ArcholosInput.dll"));
+pub(super) const DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ArcholosInput.dll"));
 #[cfg(all(not(windows), not(test)))]
-const DLL: &[u8] = &[];
+pub(super) const DLL: &[u8] = &[];
 #[cfg(all(not(windows), test))]
-const DLL: &[u8] = b"input fixture";
+pub(super) const DLL: &[u8] = b"input fixture";
 
-const MODULE: &str = "System/Autorun/ArcholosInput.dll";
-const SETTINGS: &str = "System/ArcholosInput.ini";
+const PLUGIN: Kind = Kind::Input;
 const SECTION: &str = "ArcholosInput";
 const INVALID: &str = "Проверьте версию и содержимое ArcholosInput.ini";
 const WRAPPER: &str = "EnableWrapper";
@@ -26,7 +26,11 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { enabled: false, x: 100, y: 100 }
+        Self {
+            enabled: false,
+            x: 100,
+            y: 100,
+        }
     }
 }
 
@@ -39,7 +43,9 @@ fn valid_wrapper(value: &str) -> bool {
 impl Config {
     fn encode(self, previous: &str) -> io::Result<String> {
         ensure(
-            [self.x, self.y].into_iter().all(|v| (10..=300).contains(&v) && v % 10 == 0),
+            [self.x, self.y]
+                .into_iter()
+                .all(|v| (10..=300).contains(&v) && v % 10 == 0),
             "Чувствительность мыши должна быть от 10 до 300 % с шагом 10 %",
         )?;
         ensure(valid_wrapper(previous), INVALID)?;
@@ -51,22 +57,12 @@ impl Config {
 }
 
 fn installed(root: &Path) -> io::Result<(Config, String)> {
-    let dll = root.join(MODULE);
-    let path = root.join(SETTINGS);
-    checked(&root.join("System"))?;
-    let autorun = dll.parent().unwrap();
-    if autorun.try_exists()? {
-        checked(autorun)?;
-    }
-    if !dll.try_exists()? && !path.try_exists()? {
-        return Ok((Config::default(), String::new()));
-    }
-    ensure(
-        !DLL.is_empty() && sum(&dll)? == hash(DLL),
-        "Неизвестная версия ArcholosInput.dll или файл отсутствует",
-    )?;
+    PLUGIN.detect(root, settings)
+}
+
+pub(super) fn settings(path: &Path) -> io::Result<(Config, String)> {
     ensure(path.is_file() && path.metadata()?.len() < 512, INVALID)?;
-    let data = read(&path)?;
+    let data = read(path)?;
     let text = std::str::from_utf8(&data).map_err(|_| io::Error::other(INVALID))?;
     let field = |key| get(text, SECTION, key).unwrap_or_default();
     let cfg = Config {
@@ -83,7 +79,7 @@ pub fn detect(root: &Path) -> io::Result<Config> {
     Ok(installed(root)?.0)
 }
 
-fn check_conflicts(root: &Path) -> io::Result<()> {
+pub(super) fn check_conflicts(root: &Path) -> io::Result<()> {
     for subdir in ["System", "System/Autorun", "Data", "Data/Plugins"] {
         let path = root.join(subdir);
         if !path.try_exists()? {
@@ -106,7 +102,10 @@ fn check_conflicts(root: &Path) -> io::Result<()> {
 
 // Keep the original value across sensitivity edits. Never restore an entire stale INI.
 fn wrapper(text: &str) -> io::Result<&str> {
-    let count = text.lines().filter(|l| l.trim().eq_ignore_ascii_case("[MOUSE]")).count();
+    let count = text
+        .lines()
+        .filter(|l| l.trim().eq_ignore_ascii_case("[MOUSE]"))
+        .count();
     let invalid = "Проверьте секцию [MOUSE] и EnableWrapper в SystemPack.ini";
     ensure(!text.contains('\0') && count <= 1, invalid)?;
     if count == 0 {
@@ -122,6 +121,13 @@ fn wrapper(text: &str) -> io::Result<&str> {
     Ok(value)
 }
 
+pub(super) fn check_wrapper(root: &Path) -> io::Result<()> {
+    ensure(
+        wrapper(&ini(&root.join("System/SystemPack.ini"))?)? == "0",
+        "Проверьте EnableWrapper в SystemPack.ini",
+    )
+}
+
 pub fn apply(root: &Path, expected: Config, desired: Config) -> io::Result<()> {
     let mut batch = Batch::new(root)?;
     let state = installed(root)?;
@@ -129,25 +135,26 @@ pub fn apply(root: &Path, expected: Config, desired: Config) -> io::Result<()> {
     if !expected.enabled && !desired.enabled {
         return Ok(());
     }
-    let dll = root.join(MODULE);
-    let settings = root.join(SETTINGS);
+    let dll = PLUGIN.module(root);
+    let settings = PLUGIN.settings(root);
     let pack = root.join("System/SystemPack.ini");
     let original = ini(&pack)?;
     let mut next = original.clone();
     if desired.enabled {
-        ensure(!DLL.is_empty(), "Плагин доступен в сборке Windows")?;
-        ensure(
-            root.join("Data/Union.vdf").is_file() && root.join("System/Union.patch").is_file(),
-            "Проверьте штатные файлы Union",
-        )?;
-        check_conflicts(root)?;
+        PLUGIN.ready(root)?;
         ensure(pack.is_file(), "Не найден SystemPack.ini")?;
         let current = wrapper(&original)?;
         let previous = if expected.enabled {
-            ensure(current == "0", "EnableWrapper изменён. Отключите плагин мыши и включите снова.")?;
+            ensure(
+                current == "0",
+                "EnableWrapper изменён. Отключите плагин мыши и включите снова.",
+            )?;
             state.1.as_str()
         } else {
-            ensure(valid_wrapper(current), "Проверьте EnableWrapper в SystemPack.ini")?;
+            ensure(
+                valid_wrapper(current),
+                "Проверьте EnableWrapper в SystemPack.ini",
+            )?;
             current
         };
         set(&mut next, "MOUSE", WRAPPER, Some("0"));
@@ -171,6 +178,9 @@ pub fn apply(root: &Path, expected: Config, desired: Config) -> io::Result<()> {
     if next != original {
         batch.put(&pack, &bytes(&next))?;
     }
-    ensure(installed(root)? == state && ini(&pack)? == original, "Папка игры изменилась")?;
+    ensure(
+        installed(root)? == state && ini(&pack)? == original,
+        "Папка игры изменилась",
+    )?;
     batch.commit()
 }
