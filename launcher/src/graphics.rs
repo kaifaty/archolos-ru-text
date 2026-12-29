@@ -87,7 +87,7 @@ fn desired(g: Graphics, i: usize) -> bool {
     }
 }
 type Pack = BTreeMap<String, Vec<u8>>;
-fn unpack(path: &Path, i: usize) -> Result<Pack> {
+fn unpack(path: &Path, i: usize, libraries_only: bool) -> Result<Pack> {
     ensure(sum(path)? == PACKS[i].2, "Повреждён пакет графики")?;
     let mut pack = Pack::new();
     if i == 3 {
@@ -115,7 +115,9 @@ fn unpack(path: &Path, i: usize) -> Result<Pack> {
         let mut zip = zip::ZipArchive::new(fs::File::open(path)?)?;
         for j in 0..zip.len() {
             let mut item = zip.by_index(j)?;
-            if item.is_dir() {
+            if item.is_dir()
+                || libraries_only && !item.name().to_ascii_lowercase().ends_with(".dll")
+            {
                 continue;
             }
             ensure(item.enclosed_name().is_some(), "Некорректный путь в архиве")?;
@@ -133,6 +135,49 @@ fn unpack(path: &Path, i: usize) -> Result<Pack> {
     }
     Ok(pack)
 }
+
+fn missing_library_files(root: &Path) -> Result<Pack> {
+    let mut missing = Pack::new();
+    let mut renderer = false;
+    for i in 0..PACKS.len() {
+        let archive = receipt(root, i);
+        if !archive.try_exists()? {
+            continue;
+        }
+        if i < 3 {
+            ensure(!renderer, "Несколько активных рендереров")?;
+            renderer = true;
+        } else {
+            ensure(renderer, "Не найден пакет рендерера для DXVK")?;
+        }
+        for (path, data) in unpack(&archive, i, true)? {
+            let actual = sum(&root.join(&path))?;
+            if actual == "-" {
+                missing.insert(path, data);
+            } else {
+                ensure(actual == hash(&data), &format!("Изменён {path}"))?;
+            }
+        }
+    }
+    Ok(missing)
+}
+
+pub fn missing_libraries(root: &Path) -> Result<Vec<String>> {
+    Ok(missing_library_files(root)?.into_keys().collect())
+}
+
+pub fn repair_libraries(root: &Path, missing: &[String]) -> Result {
+    let mut batch = Batch::new(root)?;
+    for (name, data) in missing_library_files(root)? {
+        if missing.contains(&name) {
+            let path = root.join(name);
+            batch.put(&path, &data)?;
+            ensure(!path.try_exists()?, "Файлы игры изменились")?;
+        }
+    }
+    batch.commit()
+}
+
 pub fn recommend(model: &str, mb: u64, pixels: u64) -> usize {
     let m = model.to_uppercase().replace(' ', "");
     let mut n = if [
@@ -340,7 +385,7 @@ pub fn change(root: &Path, mut g: Graphics) -> Result {
                 count += 1;
             }
             if !desired(g, i) {
-                outgoing.extend(unpack(&p, i)?);
+                outgoing.extend(unpack(&p, i, false)?);
                 b.file(&p, None)?
             } else {
                 ensure(sum(&p)? == pack.2, "Повреждён архив рендерера")?
@@ -352,7 +397,7 @@ pub fn change(root: &Path, mut g: Graphics) -> Result {
             let (url, len, digest) = *pack;
             download(&file, &format!("https://github.com/{url}"), len, digest)?;
             phase("Распаковка графического пакета");
-            incoming.extend(unpack(&file, i)?);
+            incoming.extend(unpack(&file, i, false)?);
             b.file(&p, Some(&file))?
         }
     }
@@ -480,6 +525,20 @@ mod tests {
             get(&ini(&root.join(API))?, "General", "Exposure"),
             Some("0.75")
         );
+        let settings = sum(&root.join(API))?;
+        let expected = sum(&proxy)?;
+        fs::remove_file(&proxy)?;
+        let missing = missing_libraries(root)?;
+        assert_eq!(missing, ["System/ddraw.dll"]);
+        fs::write(&proxy, b"manual replacement")?;
+        assert!(repair_libraries(root, &missing).is_err());
+        assert_eq!(fs::read(&proxy)?, b"manual replacement");
+        fs::remove_file(&proxy)?;
+        repair_libraries(root, &missing)?;
+        repair_libraries(root, &missing)?;
+        assert!(missing_libraries(root)?.is_empty());
+        assert_eq!(sum(&proxy)?, expected);
+        assert_eq!(sum(&root.join(API))?, settings);
         if std::env::var_os("ARU_CHECK_SOURCES").is_some() {
             for (renderer, profile, dxvk) in
                 [(1, 1, false), (2, 2, true), (3, 3, false), (4, 0, false)]

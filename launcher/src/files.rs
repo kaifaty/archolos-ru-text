@@ -80,6 +80,11 @@ pub fn network_error(host: &str, error: ureq::Error) -> io::Error {
 }
 
 pub fn request(url: &str, offset: u64) -> Result<ureq::http::Response<ureq::Body>> {
+    #[cfg(test)]
+    assert!(
+        std::env::var_os("ARU_OFFLINE_TEST").is_none(),
+        "Unexpected HTTP request in offline recovery test"
+    );
     checkpoint()?;
     let host = source(url);
     phase(format!("Подключение · {host}"));

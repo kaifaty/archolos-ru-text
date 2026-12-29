@@ -133,7 +133,12 @@ pub(super) fn view(s: &State, k: f32) -> El {
         .gap(8. * k)
         .child(heading("Текст и карты"))
         .child(if native {
-            label("Текст и меню Steam", 17. * k, GOLD).w(WIDTH * k)
+            label(
+                s.foreign_text().unwrap_or("Текст и меню Steam"),
+                17. * k,
+                GOLD,
+            )
+            .w(WIDTH * k)
         } else {
             choices(
                 k,
@@ -159,6 +164,9 @@ pub(super) fn view(s: &State, k: f32) -> El {
                 Translation::Astra => "Наш перевод с польского на русский",
                 Translation::Crowdin if !s.crowdin_found => "Нужен файл Crowdin/KM_ScriptsRU.mod",
                 Translation::Crowdin => "Текст Crowdin · меню и карты лаунчера",
+                Translation::Steam if s.foreign_text().is_some() => {
+                    "Для русского смените язык в свойствах игры в Steam"
+                }
                 Translation::Steam => "Скрипты игры останутся без изменений",
                 Translation::Original => "Текст из установленной версии игры",
             },

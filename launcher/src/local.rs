@@ -91,9 +91,20 @@ pub fn detect(root: &Path) -> Options {
         }
         o.voice = if has(4) { 2 } else { usize::from(has(0)) };
         o.reactions = has(5);
-        if let Ok(plan) = fs::read_to_string(root.join(BACK).join("plan.txt")) {
+        let backup = if root.join(BACK).is_dir() { BACK } else { OLD };
+        if let Ok(plan) = fs::read_to_string(root.join(backup).join("plan.txt")) {
             for line in plan.trim_start_matches('\u{feff}').lines() {
                 let cols: Vec<_> = line.split('\t').collect();
+                // Keep the selected voice even if Steam removed its files.
+                if cols.len() >= 3 && cols[2] != "-" {
+                    if cols[0] == ASSETS[0].0 && cols[2] == ASSETS[0].1 {
+                        o.voice = o.voice.max(1);
+                    } else if cols[0] == ASSETS[4].0 && variant(4, cols[2]) {
+                        o.voice = 2;
+                    } else if cols[0] == ASSETS[5].0 && cols[2] == ASSETS[5].1 {
+                        o.reactions = true;
+                    }
+                }
                 if cols.len() >= 3 && cols[0] == ASSETS[6].0 {
                     if has(6)
                         && let Some(index) = COMMUNITY.iter().position(|v| Some(v) == cols.get(3))
@@ -121,15 +132,18 @@ pub fn detect(root: &Path) -> Options {
     }
     o
 }
+fn inspect_game(root: &Path) -> Result<crate::game::Game> {
+    crate::game::Game::inspect_root(root).map_err(|e| match e {
+        crate::game::GameError::Steam(title, _) => io::Error::other(title),
+        crate::game::GameError::Other(message) => io::Error::other(message),
+    })
+}
 fn validate(root: &Path, native: bool, mode: Mode) -> Result<&'static str> {
     let d = root.join("Data");
     let common = d.join("KM_Scripts.mod");
     let audio = matches!(mode, Mode::Voice | Mode::Reactions);
     if native || audio {
-        let game = crate::game::Game::inspect_root(root).map_err(|e| match e {
-            crate::game::GameError::Steam(title, _) => io::Error::other(title),
-            crate::game::GameError::Other(message) => io::Error::other(message),
-        })?;
+        let game = inspect_game(root)?;
         ensure(
             !native || game.native_scripts(),
             "Папка игры изменилась. Выберите её заново",
@@ -265,12 +279,71 @@ fn transform(i: usize, b: &mut Vec<u8>, o: Options) -> Result {
         )
     }
 }
+const LEGACY_CACHE: &str = "ARU-27583160-A-download";
+
+fn speech_dir() -> Result<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".cache")))
+        .map(|p| p.join("Archolos-RU/Speech"))
+        .ok_or_else(|| io::Error::other("Нет папки кеша озвучки"))
+}
+
+// Keep a separate copy: hard links would let a game patch corrupt the cache.
+pub fn cache_voice(root: &Path, i: usize) -> Result<bool> {
+    ensure(i < 6, "Неизвестный архив озвучки")?;
+    let (n, digest, len) = ASSETS[i];
+    let dir = speech_dir()?;
+    let part = format!("{n}.part");
+    let path = dir.join(&part);
+    mkdir(&dir)?;
+    if path.try_exists()? {
+        crate::font::checked(&path)?;
+        if fs::metadata(&path)?.len() == len && sum(&path)? == digest {
+            return Ok(true);
+        }
+    }
+    for source in [
+        root.join(LEGACY_CACHE).join(&part),
+        target(root, n),
+        root.join(BACK).join(format!("{n}.off")),
+        root.join(OLD).join(format!("{n}.off")),
+    ] {
+        if !source.try_exists()? || fs::metadata(&source)?.len() != len {
+            continue;
+        }
+        crate::font::checked(source.parent().unwrap())?;
+        if sum(&source)? != digest {
+            continue;
+        }
+        phase(format!("Сохранение в кеш · {n}"));
+        let stage = tempfile::tempdir_in(&dir)?;
+        let tmp = stage.path().join(n);
+        ensure(
+            fs::copy(&source, &tmp)? == len && sum(&tmp)? == digest,
+            "Не удалось проверить кеш озвучки",
+        )?;
+        fs::rename(tmp, &path)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn obtain(root: &Path, i: usize, zip: Option<&Path>) -> Result<PathBuf> {
     let (n, h, len) = ASSETS[i];
-    let dir = root.join("ARU-27583160-A-download");
-    mkdir(&dir)?;
+    let dir = if i < 6 {
+        speech_dir()?
+    } else {
+        root.join(LEGACY_CACHE)
+    };
     let path = dir.join(format!("{n}.part"));
-    if sum(&path)? == h {
+    let cached = if i < 6 {
+        cache_voice(root, i)?
+    } else {
+        mkdir(&dir)?;
+        sum(&path)? == h
+    };
+    if cached {
         return Ok(path);
     }
     let stage = tempfile::tempdir_in(&dir)?;
@@ -304,7 +377,7 @@ fn obtain(root: &Path, i: usize, zip: Option<&Path>) -> Result<PathBuf> {
     fs::rename(tmp, &path)?;
     Ok(path)
 }
-type Plan = BTreeMap<String, Vec<String>>;
+pub(crate) type Plan = BTreeMap<String, Vec<String>>;
 fn target(root: &Path, n: &str) -> PathBuf {
     root.join(if SETTINGS.contains(&n) || n == KEYS {
         "System"
@@ -313,7 +386,7 @@ fn target(root: &Path, n: &str) -> PathBuf {
     })
     .join(n)
 }
-fn load(root: &Path) -> Result<(PathBuf, Plan)> {
+pub(crate) fn load(root: &Path) -> Result<(PathBuf, Plan)> {
     let mut dir = root.join(BACK);
     if root.join(OLD).exists() {
         ensure(!dir.exists(), "Две копии восстановления")?;
@@ -345,6 +418,103 @@ fn load(root: &Path) -> Result<(PathBuf, Plan)> {
         }
     }
     Ok((dir, plan))
+}
+
+fn repair_settings(root: &Path, i: usize, digest: &str) -> Result<Option<Options>> {
+    let mut options = Options::default();
+    let native = inspect_game(root)?.native_scripts();
+    match i {
+        6 if !native => {
+            let Some(index) = TEXT[..4].iter().position(|&v| v == digest) else {
+                return Ok(None);
+            };
+            options.wide = index & 1 != 0;
+            options.mana = index & 2 != 0;
+        }
+        7 if digest == ASSETS[7].1 => {}
+        8 if digest == ASSETS[8].1 || digest == COMPACTFONT => {
+            options.compact = digest == COMPACTFONT;
+        }
+        _ => return Ok(None),
+    }
+    let Ok(language) = validate(root, native, Mode::Text) else {
+        return Ok(None);
+    };
+    if native && i == 7 && language != "RUS" {
+        return Ok(None);
+    }
+    Ok(Some(options))
+}
+
+pub fn repair_cost(root: &Path, i: usize, digest: &str) -> Result<Option<u64>> {
+    if repair_settings(root, i, digest)?.is_none() {
+        return Ok(None);
+    }
+    let (n, base, size) = ASSETS[i];
+    let cached = root.join(LEGACY_CACHE).join(format!("{n}.part"));
+    Ok(Some(if i == 7 || sum(&cached)? == base {
+        0
+    } else {
+        size
+    }))
+}
+
+pub fn repair_components(root: &Path, indices: &[usize]) -> Result {
+    checkpoint()?;
+    validate(root, false, Mode::Voice)?;
+    let (dir, plan) = load(root)?;
+    let mut batch = Batch::new(root)?;
+    for &i in indices {
+        checkpoint()?;
+        let &(n, base, _) = ASSETS
+            .get(i)
+            .ok_or_else(|| io::Error::other("Неизвестный архив"))?;
+        let row = plan
+            .get(n)
+            .ok_or_else(|| io::Error::other(format!("Нет записи · {n}")))?;
+        let digest = row[2].as_str();
+        ensure(
+            (i >= 6 || digest == base)
+                && crowdin_index(row).is_none()
+                && !dir.join(format!("{n}.off")).try_exists()?,
+            &format!("Проверьте журнал установки · {n}"),
+        )?;
+        let path = target(root, n);
+        phase(format!("Проверка · {n}"));
+        let live = sum(&path)?;
+        if live == digest {
+            continue;
+        }
+        ensure(live == "-", &format!("Проверьте сторонний файл {n}"))?;
+        phase(format!("Восстановление · {n}"));
+        if i < 6 {
+            let source = obtain(root, i, None)?;
+            batch.file(&path, Some(&source))?;
+        } else {
+            let options = repair_settings(root, i, digest)?
+                .ok_or_else(|| io::Error::other(format!("Несовместимый архив · {n}")))?;
+            if i == 7 {
+                ensure(hash(MAP) == digest, "Повреждены карты")?;
+                batch.put(&path, MAP)?;
+            } else {
+                let mut bytes = read(&obtain(root, i, None)?)?;
+                transform(i, &mut bytes, options)?;
+                ensure(hash(&bytes) == digest, "Архив не совпадает с журналом")?;
+                batch.put(&path, &bytes)?;
+            }
+        }
+        ensure(!path.try_exists()?, "Файлы игры изменились")?;
+    }
+    validate(root, false, Mode::Voice)?;
+    for &i in indices.iter().filter(|&&i| i >= 6) {
+        let n = ASSETS[i].0;
+        ensure(
+            repair_settings(root, i, &plan[n][2])?.is_some(),
+            "Версия игры изменилась во время восстановления",
+        )?;
+    }
+    ensure(load(root)? == (dir, plan), "Журнал установки изменился")?;
+    batch.commit()
 }
 fn settings(
     k: usize,
@@ -402,21 +572,27 @@ fn includes(i: usize, m: Mode) -> bool {
     }
 }
 pub fn cost(root: &Path, o: Options, m: Mode) -> u64 {
+    let speech = speech_dir().ok();
     ASSETS
         .iter()
         .enumerate()
-        .filter(|(i, (n, _, _))| {
-            *i != 7
-                && includes(*i, m)
-                && (m == Mode::Font || wanted(*i, o))
-                && ![
-                    target(root, n),
-                    root.join(BACK).join(format!("{n}.off")),
-                    root.join("ARU-27583160-A-download")
-                        .join(format!("{n}.part")),
-                ]
-                .iter()
-                .any(|p| p.is_file())
+        .filter(|(i, _)| *i != 7 && includes(*i, m) && (m == Mode::Font || wanted(*i, o)))
+        .filter(|(i, (n, _, len))| {
+            // This estimate is rendered on every frame. Verify hashes in the worker.
+            let part = format!("{n}.part");
+            let profile = speech.as_ref().filter(|_| *i < 6).map(|p| p.join(&part));
+            ![
+                target(root, n),
+                root.join(BACK).join(format!("{n}.off")),
+                root.join(OLD).join(format!("{n}.off")),
+                root.join(LEGACY_CACHE).join(&part),
+            ]
+            .into_iter()
+            .chain(profile)
+            .any(|p| {
+                p.metadata()
+                    .is_ok_and(|m| m.is_file() && (*i >= 6 || m.len() == *len))
+            })
         })
         .map(|(_, a)| a.2)
         .sum()

@@ -2,7 +2,7 @@ use std::{
     fs,
     path::{Path, PathBuf},
 };
-const ACF: &str = "appmanifest_1467450.acf";
+pub(crate) const ACF: &str = "appmanifest_1467450.acf";
 const GOG: &str = "goggame-1565201708.info";
 #[derive(Clone, Debug, PartialEq)]
 pub enum Store {
@@ -18,7 +18,7 @@ pub struct Game {
     pub root: PathBuf,
     pub store: Store,
 }
-fn value<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+pub(crate) fn value<'a>(s: &'a str, key: &str) -> Option<&'a str> {
     s.lines().find_map(|line| {
         let mut parts = line.split('"');
         parts.next()?;
@@ -285,7 +285,7 @@ pub fn empty_russian(root: &Path) -> bool {
             .contains(r#""1467451"{"manifest""9090212941722485628""#)
         && validate_steam(root, &s).is_ok()
 }
-fn matches_install(root: &Path, acf: &str) -> bool {
+pub(crate) fn matches_install(root: &Path, acf: &str) -> bool {
     value(acf, "appid") == Some("1467450")
         && value(acf, "installdir").is_some_and(|d| {
             root.file_name()
@@ -293,6 +293,65 @@ fn matches_install(root: &Path, acf: &str) -> bool {
                 .to_string_lossy()
                 .eq_ignore_ascii_case(d)
         })
+}
+
+// Report only game archive names, never arbitrary filenames or OS error details.
+pub fn diagnostic_archives(root: &Path) -> String {
+    use std::fmt::Write;
+    let data = root.join("Data");
+    let mut report = String::from("Языковые архивы (Data)\n");
+    let Ok(entries) = crate::font::checked(&data).and_then(|_| fs::read_dir(&data)) else {
+        report.push_str("Папка Data недоступна\n");
+        return report;
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            report.push_str("Не удалось прочитать часть списка файлов\n");
+            continue;
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let lower = name.to_ascii_lowercase();
+        let Some((stem, "mod" | "vdf")) = lower.rsplit_once('.') else {
+            continue;
+        };
+        if stem == "archolos_ru_text"
+            || ["km_scripts", "km_localization", "km_fonts"]
+                .iter()
+                .any(|prefix| {
+                    stem.strip_prefix(prefix).is_some_and(|lang| {
+                        lang.is_empty()
+                            || lang.len() == 2 && lang.bytes().all(|b| b.is_ascii_lowercase())
+                    })
+                })
+        {
+            names.push(name.to_owned());
+        }
+    }
+    if names.is_empty() {
+        report.push_str("Языковые архивы не найдены\n");
+    }
+    names.sort_by_key(|name| name.to_ascii_lowercase());
+    for name in names {
+        let path = data.join(&name);
+        let meta = crate::font::checked(&path).and_then(|_| fs::metadata(&path));
+        match meta {
+            Ok(m) if m.is_file() => {
+                let digest = crate::files::sum(&path).ok().filter(|h| h != "-");
+                let _ = writeln!(
+                    report,
+                    "{name} · {} байт · SHA-256 {}",
+                    m.len(),
+                    digest.as_deref().unwrap_or("недоступен")
+                );
+            }
+            _ => {
+                let _ = writeln!(report, "{name} · файл недоступен");
+            }
+        }
+    }
+    report
 }
 
 pub fn diagnostic_version(root: &Path) -> String {
@@ -525,6 +584,26 @@ mod tests {
         assert!(report.contains("Steam, сборка 27583160") && report.contains("DX11 · SK9"));
         assert!(report.contains("QuickLoot") && !report.contains("Private"));
 
+        state.game.as_mut().unwrap().store = Store::SteamNative;
+        assert!(state.foreign_text().is_none());
+        fs::write(root.join("Data/KM_ScriptsPL.mod"), b"pl").unwrap();
+        assert!(state.foreign_text().unwrap().contains("польский"));
+        fs::rename(
+            root.join("Data/KM_ScriptsPL.mod"),
+            root.join("Data/KM_ScriptsEN.mod"),
+        )
+        .unwrap();
+        assert!(state.foreign_text().unwrap().contains("английский"));
+        fs::write(root.join("Data/KM_ScriptsEN.mod"), b"abc").unwrap();
+        fs::write(root.join("Data/KM_ScriptsPL.mod"), b"pl").unwrap();
+        fs::write(root.join("Data/KM_ScriptsPrivate.mod"), b"private").unwrap();
+        fs::create_dir(root.join("Data/KM_FontsRU.mod")).unwrap();
+        let archives = state.diagnostics();
+        assert!(archives.contains("KM_ScriptsEN.mod · 3 байт · SHA-256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+        assert!(archives.contains("KM_ScriptsPL.mod · 2 байт"));
+        assert!(archives.contains("KM_FontsRU.mod · файл недоступен"));
+        assert!(!archives.contains("Private") && !archives.contains(root.to_str().unwrap()));
+
         let beta = russian
             .replace("27583160", "27582660")
             .replace("9090212941722485628", "189161924252818948")
@@ -536,6 +615,7 @@ mod tests {
         assert!(Game::inspect(&root).is_err());
         state.choose(&root, false);
         let report = state.diagnostics();
+        assert!(report.contains("KM_ScriptsEN.mod · 3 байт"));
         assert!(report.contains("Неполный русский пакет Steam") && !report.contains("QuickLoot"));
     }
 }
