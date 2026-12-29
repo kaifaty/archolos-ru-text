@@ -1,6 +1,7 @@
 use crate::{
     files::*,
     font::{ensure, hash},
+    official,
     packages::*,
 };
 use std::{
@@ -62,6 +63,8 @@ pub struct Options {
     pub voice: usize,
     pub reactions: bool,
     pub compact: bool,
+    pub stock_font: bool,
+    pub fixes: bool,
     pub wide: bool,
     pub mana: bool,
     pub bodies: bool,
@@ -74,6 +77,8 @@ impl Default for Options {
             voice: 2,
             reactions: false,
             compact: true,
+            stock_font: false,
+            fixes: false,
             wide: true,
             mana: false,
             bodies: false,
@@ -81,6 +86,26 @@ impl Default for Options {
         }
     }
 }
+pub fn current(game: &crate::game::Game) -> Options {
+    let mut o = detect(&game.root);
+    if game.native_scripts() {
+        let data = game.root.join("Data");
+        let ru = data.join("KM_ScriptsRU.mod").is_file()
+            && !data.join("KM_ScriptsEN.mod").is_file()
+            && !data.join("KM_ScriptsPL.mod").is_file();
+        let wide = ru.then(|| official::selected(&game.root)).flatten();
+        o.translation = Translation::Steam;
+        o.fixes = wide.is_some();
+        o.wide = wide.unwrap_or(false);
+        o.stock_font = !data.join(ASSETS[8].0).is_file();
+        o.mana = ru
+            && ini(&game.root.join("System/Gothic.ini"))
+                .ok()
+                .is_some_and(|ini| get(&ini, "GAME", official::MANA) == Some("1"));
+    }
+    o
+}
+
 pub fn detect(root: &Path) -> Options {
     let mut o = Options::default();
     let d = root.join("Data");
@@ -405,7 +430,8 @@ pub(crate) fn load(root: &Path) -> Result<(PathBuf, Plan)> {
                     && (SETTINGS.contains(&n)
                         || LEGACY.contains(&n)
                         || ASSETS.iter().any(|a| a.0 == n)
-                        || n == KEYS)
+                        || n == KEYS
+                        || n == official::NAME)
                     && !plan.contains_key(n),
                 "Неизвестная запись восстановления",
             )?;
@@ -437,10 +463,10 @@ fn repair_settings(root: &Path, i: usize, digest: &str) -> Result<Option<Options
         }
         _ => return Ok(None),
     }
-    let Ok(language) = validate(root, native, Mode::Text) else {
+    let Ok(_) = validate(root, native, Mode::Text) else {
         return Ok(None);
     };
-    if native && i == 7 && language != "RUS" {
+    if native && i == 7 {
         return Ok(None);
     }
     Ok(Some(options))
@@ -559,7 +585,8 @@ fn wanted(i: usize, o: Options) -> bool {
         0..=3 => o.voice != 0,
         4 => o.voice == 2,
         5 => o.voice == 2 && o.reactions,
-        6 if o.translation == Translation::Steam => false,
+        6 | 7 if o.translation == Translation::Steam => false,
+        8 if o.translation == Translation::Steam => !o.stock_font,
         _ => o.translation != Translation::Original,
     }
 }
@@ -576,7 +603,9 @@ pub fn cost(root: &Path, o: Options, m: Mode) -> u64 {
     ASSETS
         .iter()
         .enumerate()
-        .filter(|(i, _)| *i != 7 && includes(*i, m) && (m == Mode::Font || wanted(*i, o)))
+        .filter(|(i, _)| {
+            *i != 7 && includes(*i, m) && ((m == Mode::Font && !o.stock_font) || wanted(*i, o))
+        })
         .filter(|(i, (n, _, len))| {
             // This estimate is rendered on every frame. Verify hashes in the worker.
             let part = format!("{n}.part");
@@ -615,6 +644,8 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
     } else {
         base
     };
+    let ru = steam_text && base == "RUS";
+    let mana_option = m == Mode::Text && ru && official::supports_mana(root);
     let previous_crowdin = plan
         .get(ASSETS[6].0)
         .filter(|r| crowdin_index(r).is_some())
@@ -653,7 +684,7 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
                 && (live == "-" || saved == "-"),
             &format!("Проверьте сторонний файл {n}"),
         )?;
-        let on = m == Mode::Font || (wanted(i, o) && !(steam_text && i == 7 && base != "RUS"));
+        let on = (m == Mode::Font && !o.stock_font) || wanted(i, o);
         if !on {
             record(n, "-".into(), None, &mut batch)?;
             if live != "-" {
@@ -756,7 +787,7 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
             h == "-" || h == hash(LABELS),
             "Сторонний ArcholosKeys.patch",
         )?;
-        if !steam_text
+        if (!steam_text || (ru && o.fixes))
             && o.translation != Translation::Original
             && o.wide
             && root.join("Data/Union.vdf").is_file()
@@ -784,12 +815,27 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
                 }
                 set(&mut raw, a, b, Some(v))
             }
+            if k == 0 && mana_option {
+                set(
+                    &mut raw,
+                    "GAME",
+                    official::MANA,
+                    Some(if o.mana { "1" } else { "0" }),
+                );
+            }
             let data = bytes(&raw);
             record(
                 n,
                 hash(&data),
                 Some(if k == 1 {
                     FPS[o.fps]
+                } else if mana_option {
+                    match (o.bodies, o.mana) {
+                        (true, true) => "11",
+                        (true, false) => "10",
+                        (false, true) => "01",
+                        (false, false) => "00",
+                    }
                 } else if o.bodies {
                     "1"
                 } else {
@@ -800,14 +846,25 @@ pub fn install(root: &Path, o: Options, m: Mode, zip: Option<&Path>) -> Result {
             batch.put(&path, &data)?
         }
     }
+    if m == Mode::Text {
+        official::stage(
+            root,
+            &mut plan,
+            &mut batch,
+            (ru && o.fixes).then_some(o.wide),
+        )?;
+    }
+    write_plan(&dir, &plan, &mut batch)?;
+    validate(root, steam_text, m)?;
+    batch.commit()
+}
+pub(crate) fn write_plan(dir: &Path, plan: &Plan, batch: &mut Batch) -> Result {
     let mut lines = String::from("\u{feff}");
     for row in plan.values() {
         lines += &row.join("\t");
         lines += "\r\n"
     }
-    batch.put(&dir.join("plan.txt"), lines.as_bytes())?;
-    validate(root, steam_text, m)?;
-    batch.commit()
+    batch.put(&dir.join("plan.txt"), lines.as_bytes())
 }
 pub fn restore(root: &Path) -> Result {
     let (dir, plan) = load(root)?;
@@ -827,8 +884,10 @@ pub fn restore(root: &Path) -> Result {
             let mut raw = ini(&path)?;
             let prior = ini(&old)?;
             for (a, b, v) in settings(k, Options::default(), "RUS") {
-                let expected = if b == "FPS_Limit" || b == BODY {
+                let expected = if b == "FPS_Limit" {
                     row.get(3).map_or(v, String::as_str)
+                } else if b == BODY {
+                    row.get(3).map_or(v, |flag| flag.get(..1).unwrap_or(v))
                 } else {
                     v
                 };
@@ -837,6 +896,17 @@ pub fn restore(root: &Path) -> Result {
                 {
                     set(&mut raw, a, b, get(&prior, a, b))
                 }
+            }
+            if k == 0
+                && let Some(flag) = row.get(3).and_then(|s| s.get(1..2))
+                && get(&raw, "GAME", official::MANA) == Some(flag)
+            {
+                set(
+                    &mut raw,
+                    "GAME",
+                    official::MANA,
+                    get(&prior, "GAME", official::MANA),
+                );
             }
             batch.put(&path, &bytes(&raw))?
         } else {
@@ -1046,15 +1116,20 @@ mod tests {
             assert!(Game::inspect(&test).is_err());
             fs::write(&file, complete.replace("publictesting", "public"))?;
             assert_eq!(Game::inspect(&test).unwrap().store, Store::SteamNative);
-            fs::write(&file, complete)?;
-            assert_eq!(Game::inspect(&test).unwrap().store, Store::Testing);
+            fs::write(&file, &complete)?;
+            let store = if complete.contains("publictesting") {
+                Store::Testing
+            } else {
+                Store::SteamNative
+            };
+            assert_eq!(Game::inspect(&test).unwrap().store, store);
             let mut state = crate::State::init();
             state.choose(&test, false);
             state.full();
             assert_eq!(state.options.translation, Translation::Steam);
             install(&test, state.options, Mode::Text, Some(&archive))?;
             assert!(!target(&test, ASSETS[6].0).exists());
-            assert!(target(&test, ASSETS[7].0).is_file());
+            assert!(!target(&test, ASSETS[7].0).exists());
             for n in &LEGACY[..3] {
                 assert_eq!(
                     sum(&real.join("Data").join(n))?,
@@ -1063,6 +1138,50 @@ mod tests {
             }
             restore(&test)?;
             assert!(!target(&test, ASSETS[7].0).exists());
+            if std::env::var_os("ARU_CHECK_OFFICIAL").is_some() {
+                let scripts = test.join("Data/KM_ScriptsRU.mod");
+                let overlay = test.join("Data").join(official::NAME);
+                let mut src = fs::read(&scripts)?;
+                let ini_path = test.join("System/Gothic.ini");
+                let original = sum(&ini_path)?;
+                let mut o = state.options;
+                o.stock_font = true;
+                o.wide = true;
+                o.fixes = true;
+                o.mana = true;
+                for _ in 0..2 {
+                    install(&test, o, Mode::Text, None)?;
+                    assert_eq!(sum(&scripts)?, hash(&src));
+                    assert_eq!(get(&ini(&ini_path)?, "GAME", official::MANA), Some("1"));
+                    assert!(overlay.is_file());
+                    assert_eq!(official::refresh(&test, false)?, None);
+                }
+                let game = Game::inspect(&test).unwrap();
+                let active = current(&game);
+                assert!(active.fixes && active.wide && active.stock_font && active.mana);
+                let overlay_hash = sum(&overlay)?;
+                for stock in [false, true] {
+                    o.stock_font = stock;
+                    install(&test, o, Mode::Font, Some(&archive))?;
+                    assert_eq!(current(&game).stock_font, stock);
+                    assert_eq!(sum(&overlay)?, overlay_hash);
+                }
+                src[0] ^= 1;
+                fs::write(&scripts, &src)?;
+                assert!(official::refresh(&test, false).is_err());
+                assert!(official::refresh(&test, true)?.is_some());
+                assert_eq!(official::refresh(&test, false)?, None);
+                src[296] ^= 1;
+                fs::write(&scripts, &src)?;
+                assert!(official::refresh(&test, true)?.is_some());
+                assert!(!overlay.exists());
+                fs::copy(real.join("Data/KM_ScriptsRU.mod"), &scripts)?;
+                official::refresh(&test, true)?;
+                assert!(overlay.is_file());
+                restore(&test)?;
+                assert!(!overlay.exists());
+                assert_eq!(sum(&ini_path)?, original);
+            }
             // Simulate a change in the common scripts and a new Steam manifest.
             let common = test.join("Data/KM_Scripts.mod");
             let mut data = fs::read(&common)?;
@@ -1096,7 +1215,7 @@ mod tests {
             state.choose(&test, false);
             state.full();
             assert_eq!(state.options.translation, Translation::Steam);
-            assert!(!state.options.wide && !state.options.mana);
+            assert!(!state.options.wide);
             if let Some(copy) = std::env::var_os("ARU_TEST_VOICE") {
                 let cache = test.join("ARU-27583160-A-download");
                 mkdir(&cache)?;

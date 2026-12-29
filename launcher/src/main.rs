@@ -16,10 +16,15 @@ mod input;
 mod input_ui;
 mod language;
 mod local;
+mod official;
+mod official_menu;
+mod official_text;
+mod official_volume;
 mod packages;
 mod plugins;
 mod regen;
 mod regen_ui;
+mod voices;
 use graphics::Graphics;
 use local::{Mode, Options};
 #[derive(Clone, Copy, Default)]
@@ -152,6 +157,7 @@ impl Activity {
     }
 }
 struct State {
+    demo: Option<voices::Demo>,
     activity: Activity,
     scan: Option<mpsc::Receiver<std::io::Result<health::Report>>>,
     health: Option<health::Report>,
@@ -239,12 +245,7 @@ impl State {
             |game| input::detect(&game.root).map_err(|e| e.to_string()),
         );
         if let Some(game) = &self.game {
-            self.options = local::detect(&game.root);
-            if game.native_scripts() {
-                self.options.translation = local::Translation::Steam;
-                self.options.wide = false;
-                self.options.mana = false;
-            }
+            self.options = local::current(game);
             self.gfx = graphics::detect(&game.root);
             self.external_renderer =
                 game.root.join("System/ddraw.dll").is_file() && self.gfx.renderer == 0;
@@ -261,8 +262,11 @@ impl State {
     fn full(&mut self) {
         if self.native_scripts() {
             self.options.translation = local::Translation::Steam;
-            self.options.wide = false;
-            self.options.mana = false;
+            if self.foreign_text().is_some() {
+                self.options.fixes = false;
+                self.options.wide = false;
+                self.options.mana = false;
+            }
         }
         self.group(0);
         self.group(1);
@@ -611,6 +615,7 @@ impl State {
             hedin: None,
             media: None,
             clip: None,
+            demo: None,
             gallery: Default::default(),
             split: 0.5,
             started: None,
@@ -756,6 +761,8 @@ impl State {
             }
         }
         if let Some(root) = &self.inspected {
+            let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from);
+            report.push_str(&game::diagnostic_bink(root, windows.as_deref()));
             report.push_str(&game::diagnostic_archives(root));
         }
         // Never copy raw paths, download URLs or multiline system error details.
@@ -987,7 +994,9 @@ fn home(s: &State, w: f32, h: f32, k: f32) -> El {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (w, h) = cx.window_size();
     let k = (w / 1120.).min(h / 630.).clamp(0.45, 1.5);
-    let screen = if s.steam_help.is_some() || !s.errors.is_empty() {
+    let screen = if s.demo.is_some() {
+        "voice-demo".to_string()
+    } else if s.steam_help.is_some() || !s.errors.is_empty() {
         "errors".to_string()
     } else if s.worker.is_some() {
         "progress".to_string()
@@ -1002,6 +1011,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(content(s, w, h, k).key(screen))
 }
 fn content(s: &State, w: f32, h: f32, k: f32) -> El {
+    if let Some(demo) = &s.demo {
+        return demo.view(k);
+    }
     if s.page == 6 {
         return gallery::compare(s, w, h, k);
     }
@@ -1138,9 +1150,9 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                 .child(body(&s.game.as_ref().map(|g|g.root.display().to_string()).unwrap_or_default(),16.*k).w(720.*k))
                 .child(button("Выбрать папку игры",330.*k,34.*k,browse))
                 .child(body("Рекомендуем для новой игры",22.*k))
-                .child(body(if s.foreign_text().is_some() { "Внимание! В Steam выбран нерусский текст. Для русского выберите его в свойствах игры. Русская озвучка устанавливается отдельно." } else if s.native_scripts() { "Сохраним текст и меню Steam. Добавим русскую озвучку, компактный шрифт и DX11 с автоподбором и лимитом 60 FPS. Плагины выбираются отдельно." } else { "Русский текст и озвучка, обе карты, компактный шрифт и расширенное меню. DX11 с подбором профиля и лимитом 60 FPS. Плагины выбираются отдельно." },19.*k).w(640.*k))
+                .child(body(if s.foreign_text().is_some() { "Внимание! В Steam выбран нерусский текст. Для русского выберите его в свойствах игры. Русская озвучка устанавливается отдельно." } else if s.native_scripts() { "Сохраним русский перевод и карты Steam. Добавим исправления, расширенное меню, русскую озвучку, компактный шрифт и DX11 с автоподбором и лимитом 60 FPS. Плагины выбираются отдельно." } else { "Русский текст и озвучка, обе карты, компактный шрифт и расширенное меню. DX11 с подбором профиля и лимитом 60 FPS. Плагины выбираются отдельно." },19.*k).w(640.*k))
                 .child(button("Выбрать рекомендованные",470.*k,44.*k,|s,_|{
-                    s.wizard=true;s.options=Options::default();s.full();
+                    s.wizard=true;s.options=Options::default();s.options.fixes=s.native_scripts() && s.foreign_text().is_none();s.full();
                     s.gfx=Graphics{renderer:1,profile:5,..Default::default()};s.todo.graphics=true;
                     s.page=1
                 }))
@@ -1405,9 +1417,16 @@ fn main() {
             delivery::ready();
             s.start_scan()
         }),
-        poll: Some(|s, _, tx| s.poll_scan() | s.poll(tx) | s.gallery_poll()),
+        poll: Some(|s, _, tx| {
+            s.poll_scan()
+                | s.poll(tx)
+                | s.gallery_poll()
+                | s.demo.as_mut().is_some_and(|demo| demo.poll(tx))
+        }),
         on_key: Some(|s, ev, tx| {
-            if s.page == 6 && ev.key == rune::Key::Escape {
+            if ev.key == rune::Key::Escape && s.demo.take().is_some() {
+                true
+            } else if s.page == 6 && ev.key == rune::Key::Escape {
                 s.close_comparison(tx);
                 true
             } else {
@@ -1417,6 +1436,11 @@ fn main() {
         min_size: Some((760., 480.)),
         scenes: &[
             ("home", |s| s.page = 0),
+            #[cfg(voice_demo)]
+            ("voices", |s| {
+                s.page = 1;
+                s.demo = Some(Default::default());
+            }),
             ("font", |s| {
                 s.page = 1;
                 s.compact = Some(true);
@@ -1511,7 +1535,7 @@ fn review(s: &State, k: f32) -> El {
         ),
         format!(
             "Шрифт · {}     Лимит кадров · {}",
-            if o.translation == local::Translation::Original {
+            if o.stock_font || o.translation == local::Translation::Original {
                 "Штатный"
             } else if o.compact {
                 "Компактный"

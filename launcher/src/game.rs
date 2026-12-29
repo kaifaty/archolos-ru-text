@@ -295,6 +295,89 @@ pub(crate) fn matches_install(root: &Path, acf: &str) -> bool {
         })
 }
 
+// Gothic2 imports Bink at startup. Restore only the exact file from the verified Steam depot.
+#[cfg(any(windows, test))]
+fn restore_bink(root: &Path, windows: &Path) -> std::io::Result<()> {
+    use crate::font::{checked, closed, ensure, hash};
+    use std::io::{Read, Write};
+    const SIZE: u64 = 339456;
+    const SHA256: &str = "b0a26df589edc62a660fc53649ad0f2ecb5f01cff9ec5ba8b21c917627f5e826";
+    let system = root.join("System");
+    let target = system.join("BinkW32.dll");
+    if target.try_exists()? {
+        return ensure(target.is_file(), "BinkW32.dll не является файлом");
+    }
+    checked(root)?;
+    checked(&system)?;
+    ensure(
+        !system.canonicalize()?.starts_with(windows.canonicalize()?),
+        "Папка игры находится в Windows",
+    )?;
+    let apps = root
+        .ancestors()
+        .nth(2)
+        .ok_or(std::io::ErrorKind::NotFound)?;
+    let acf = fs::read_to_string(apps.join(ACF))?;
+    if !acf
+        .split_whitespace()
+        .collect::<String>()
+        .contains(r#""1467455"{"manifest""3382023914576189832""#)
+    {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    for dir in [
+        root.to_owned(),
+        windows.join("SysWOW64"),
+        windows.join("System32"),
+        windows.to_owned(),
+    ] {
+        let source = dir.join("BinkW32.dll");
+        if checked(&source).is_err()
+            || !fs::metadata(&source).is_ok_and(|m| m.is_file() && m.len() == SIZE)
+        {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if fs::File::open(source)
+            .and_then(|f| f.take(SIZE + 1).read_to_end(&mut bytes))
+            .is_err()
+            || bytes.len() as u64 != SIZE
+            || hash(&bytes) != SHA256
+        {
+            continue;
+        }
+        closed()?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&system)?;
+        tmp.write_all(&bytes)?;
+        tmp.as_file().sync_all()?;
+        tmp.persist_noclobber(target)?;
+        return Ok(());
+    }
+    Err(std::io::ErrorKind::NotFound.into())
+}
+
+pub fn diagnostic_bink(root: &Path, windows: Option<&Path>) -> String {
+    use std::fmt::Write;
+    let mut report = String::from("BinkW32.dll\n");
+    let mut check = |label: &str, dir: &Path| {
+        let status = match fs::metadata(dir.join("BinkW32.dll")) {
+            Ok(file) if file.is_file() => format!("{} байт", file.len()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => "нет".into(),
+            _ => "файл недоступен".into(),
+        };
+        let _ = writeln!(report, "{label} · {status}");
+    };
+    check("Игра (System)", &root.join("System"));
+    if let Some(win) = windows {
+        check("Windows", win);
+        check("Windows (System32)", &win.join("System32"));
+        check("Windows (SysWOW64)", &win.join("SysWOW64"));
+    } else {
+        report.push_str("Папки Windows не проверены\n");
+    }
+    report
+}
+
 // Report only game archive names, never arbitrary filenames or OS error details.
 pub fn diagnostic_archives(root: &Path) -> String {
     use std::fmt::Write;
@@ -493,6 +576,7 @@ impl Game {
         if now.native_scripts() && self.root.join("Data/Archolos_RU_Text.mod").exists() {
             return Err(GameError::Other("В разделе «Локализация» нажмите «Выбрать весь комплект», затем «Применить изменения». Лаунчер отключит старые скрипты.".into()));
         }
+        crate::official::refresh(&self.root, false).map_err(|e| GameError::Other(e.to_string()))?;
         let mut cmd = if matches!(
             self.store,
             Store::Steam | Store::Testing | Store::SteamNative
@@ -504,6 +588,16 @@ impl Game {
                     "Steam зарегистрировал другую папку игры".into(),
                 ));
             }
+            let windows = std::env::var_os("SystemRoot")
+                .map(PathBuf::from)
+                .ok_or_else(|| GameError::Other("Не удалось определить папку Windows".into()))?;
+            restore_bink(&self.root, &windows).map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData => {
+                    GameError::Steam("Не удалось восстановить BinkW32.dll", VERIFY)
+                }
+                std::io::ErrorKind::Other => GameError::Other(e.to_string()),
+                _ => GameError::Other("Проверьте доступ к папке System игры".into()),
+            })?;
             let mut c = Command::new("explorer.exe");
             c.arg("steam://rungameid/1467450");
             c
@@ -557,6 +651,7 @@ mod tests {
 "StateFlags" "4"
 "buildid" "27583160"
 "language" "russian"
+"1467455" { "manifest" "3382023914576189832" }
 "1467451" { "manifest" "9090212941722485628" }
 "1467459" { "manifest" "6845797264646423072" }"#;
         fs::write(&acf, russian).unwrap();
@@ -583,6 +678,18 @@ mod tests {
         let report = state.diagnostics();
         assert!(report.contains("Steam, сборка 27583160") && report.contains("DX11 · SK9"));
         assert!(report.contains("QuickLoot") && !report.contains("Private"));
+        assert!(report.contains("BinkW32.dll\nИгра (System) · нет"));
+        let win = dir.path().join("Private");
+        fs::create_dir_all(win.join("SysWOW64")).unwrap();
+        fs::write(win.join("SysWOW64/BinkW32.dll"), vec![0; 339456]).unwrap();
+        assert!(restore_bink(&root, &win).is_err());
+        assert!(!root.join("System/BinkW32.dll").exists());
+        fs::write(win.join("SysWOW64/BinkW32.dll"), b"test").unwrap();
+        fs::write(root.join("System/BinkW32.dll"), b"abc").unwrap();
+        restore_bink(&root, &win).unwrap();
+        let bink = diagnostic_bink(&root, Some(&win));
+        assert!(bink.contains("Игра (System) · 3 байт"));
+        assert!(bink.contains("Windows (SysWOW64) · 4 байт") && !bink.contains("Private"));
 
         state.game.as_mut().unwrap().store = Store::SteamNative;
         assert!(state.foreign_text().is_none());

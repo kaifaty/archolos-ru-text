@@ -1,6 +1,22 @@
 use std::{env, fs, path::PathBuf, process::Command};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(voice_demo)");
+    println!("cargo:rerun-if-env-changed=ARU_VOICE_DEMO");
+    let samples = env::var_os("ARU_VOICE_DEMO").map(PathBuf::from);
+    let path = samples
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("../build/marvin"));
+    println!("cargo:rerun-if-changed={}", path.display());
+    if samples.is_some() || path.join("train.wav").exists() {
+        println!("cargo:rustc-cfg=voice_demo");
+        println!(
+            "cargo:rustc-env=VOICE_DIR={}",
+            path.canonicalize()
+                .expect("Missing voice samples")
+                .display()
+        );
+    }
     println!("cargo:rerun-if-changed=../installer/Archolos.ico");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

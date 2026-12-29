@@ -123,7 +123,8 @@ pub(super) fn view(s: &State, k: f32) -> El {
     let o = s.options;
     let heading = |name: &str| title(name, 21. * k);
     let native = s.native_scripts();
-    let russian = !native && o.translation != Translation::Original;
+    let official = native && s.foreign_text().is_none();
+    let russian = official || (!native && o.translation != Translation::Original);
     const TRANSLATIONS: [Translation; 3] = [
         Translation::Astra,
         Translation::Crowdin,
@@ -134,7 +135,7 @@ pub(super) fn view(s: &State, k: f32) -> El {
         .child(heading("Текст и карты"))
         .child(if native {
             label(
-                s.foreign_text().unwrap_or("Текст и меню Steam"),
+                s.foreign_text().unwrap_or("Русский текст и карты Steam"),
                 17. * k,
                 GOLD,
             )
@@ -167,13 +168,29 @@ pub(super) fn view(s: &State, k: f32) -> El {
                 Translation::Steam if s.foreign_text().is_some() => {
                     "Для русского смените язык в свойствах игры в Steam"
                 }
-                Translation::Steam => "Скрипты игры останутся без изменений",
+                Translation::Steam => "Исправления подключаются отдельным архивом",
                 Translation::Original => "Текст из установленной версии игры",
             },
             14. * k,
             MUTED,
         ))
-        .child(heading("Озвучка"))
+        .child(if cfg!(voice_demo) {
+            row()
+                .center()
+                .gap(10. * k)
+                .child(heading("Озвучка").w(202. * k))
+                .child(action(
+                    el().size(192. * k, 26. * k)
+                        .center()
+                        .radius(4. * k)
+                        .border(1., c("#977648"))
+                        .child(label("Сравнить голоса", 15. * k, GOLD)),
+                    "Сравнить голоса",
+                    |s| s.demo = Some(Default::default()),
+                ))
+        } else {
+            heading("Озвучка")
+        })
         .child(voice(k, o.voice))
         .child(toggle(
             k,
@@ -189,14 +206,44 @@ pub(super) fn view(s: &State, k: f32) -> El {
                 s.group(2)
             },
         ));
+    let left = if official {
+        left.child(toggle(
+            k,
+            "Исправления субтитров и слот F5",
+            true,
+            o.fixes,
+            |s| {
+                s.options.fixes = !s.options.fixes;
+                if !s.options.fixes {
+                    s.options.wide = false;
+                }
+                s.group(0)
+            },
+        ))
+    } else {
+        left
+    };
     let right = col()
         .gap(8. * k)
-        .child(heading("Шрифт Train Studio"))
+        .child(heading(if native {
+            "Шрифт"
+        } else {
+            "Шрифт Train Studio"
+        }))
         .child(choices(
             k,
-            &["Компактный", "Обычный"],
-            usize::from(!o.compact),
+            if native {
+                &["Компактный", "Обычный", "Steam"]
+            } else {
+                &["Компактный", "Обычный"]
+            },
+            if o.stock_font {
+                2
+            } else {
+                usize::from(!o.compact)
+            },
             |s, i| {
+                s.options.stock_font = i == 2;
                 s.options.compact = i == 0;
                 if !s.todo.groups[0] || s.options.translation == Translation::Original {
                     s.group(3)
@@ -207,6 +254,7 @@ pub(super) fn view(s: &State, k: f32) -> El {
             match s.compact {
                 Some(true) => "Сейчас установлен компактный шрифт",
                 Some(false) => "Сейчас установлен обычный шрифт",
+                None if native => "Штатный Steam или дополнительный Train Studio",
                 None => "Шрифт не найден в журнале установки",
             },
             14. * k,
@@ -228,6 +276,9 @@ pub(super) fn view(s: &State, k: f32) -> El {
             o.wide,
             |s| {
                 s.options.wide = !s.options.wide;
+                if s.options.wide && s.native_scripts() {
+                    s.options.fixes = true;
+                }
                 s.group(0)
             },
         ))
@@ -309,7 +360,8 @@ pub(super) fn view(s: &State, k: f32) -> El {
                         s.options = super::Options {
                             translation: s.options.translation,
                             compact: s.options.compact,
-                            ..super::local::detect(&game.root)
+                            stock_font: s.options.stock_font,
+                            ..super::local::current(game)
                         };
                     }
                     s.todo.groups = [false; 4];

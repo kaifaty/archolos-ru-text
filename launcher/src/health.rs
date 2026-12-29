@@ -68,6 +68,13 @@ pub fn inspect(root: &Path) -> io::Result<Report> {
     let data = root.join("Data");
     checked(root)?;
     checked(&data)?;
+    match crate::official::refresh(root, true) {
+        Ok(Some(note)) => report.warnings.push(note.into()),
+        Err(_) => report
+            .warnings
+            .push("Проверьте исправления в «Локализации»".into()),
+        _ => {}
+    }
     let (backup, plan) = local::load(root)?;
     let labels: [&str; ASSETS.len()] = [
         "Озвучка 1",
