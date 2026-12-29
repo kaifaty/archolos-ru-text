@@ -1,5 +1,7 @@
 # Хроники Миртаны: Архолос 2.0 на русском
 
+[Сайт проекта](https://kaifaty.github.io/archolos-ru-text/) · [Сравнить голоса Марвина](https://kaifaty.github.io/archolos-ru-text/#voice)
+
 **[Скачать лаунчер для Windows x64](https://github.com/kaifaty/archolos-ru-text/releases/latest/download/Archolos-Launcher.exe)** · [Что нового и контрольные суммы](https://github.com/kaifaty/archolos-ru-text/releases/latest)
 
 Неофициальный лаунчер устанавливает русский перевод, озвучку, шрифты и обе карты острова. Поддерживаются Steam, GOG и выбор папки игры вручную.
