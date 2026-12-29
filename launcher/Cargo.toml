@@ -1,6 +1,6 @@
 [package]
 name = "archolos-launcher"
-version = "0.2.13"
+version = "0.2.14"
 edition = "2024"
 publish = false
 
@@ -17,6 +17,10 @@ flate2="1"
 
 [target."cfg(windows)".dependencies]
 winreg = "0.55"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation", "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading", "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.dev.package.sha2]
 opt-level = 3

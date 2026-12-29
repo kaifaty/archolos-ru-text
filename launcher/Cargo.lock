@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "archolos-launcher"
-version = "0.2.13"
+version = "0.2.14"
 dependencies = [
  "flate2",
  "image",
@@ -28,6 +28,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "ureq",
+ "windows-sys 0.59.0",
  "winreg",
  "zip",
 ]

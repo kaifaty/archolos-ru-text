@@ -1,4 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
+#[cfg(windows)]
+mod bink;
 mod console;
 mod console_ui;
 mod crowdin;
@@ -197,6 +199,8 @@ struct State {
     costs: [u64; plugins::COUNT],
     worker: Option<mpsc::Receiver<Outcome>>,
     wake: Option<Arc<dyn Fn() + Send + Sync>>,
+    #[cfg(windows)]
+    bink: bink::Trace,
     started: Option<std::time::Instant>,
 }
 fn pixels(bytes: &[u8]) -> Option<Pixels> {
@@ -619,6 +623,8 @@ impl State {
             demo: None,
             gallery: Default::default(),
             split: 0.5,
+            #[cfg(windows)]
+            bink: Default::default(),
             started: None,
             states: [Status::Off; plugins::COUNT],
             choices: [false; plugins::COUNT],
@@ -764,6 +770,8 @@ impl State {
         if let Some(root) = &self.inspected {
             let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from);
             report.push_str(&game::diagnostic_bink(root, windows.as_deref()));
+            #[cfg(windows)]
+            report.push_str(&self.bink.report(root));
             report.push_str(&game::diagnostic_archives(root));
         }
         // Never copy raw paths, download URLs or multiline system error details.
@@ -1009,6 +1017,10 @@ fn home(s: &State, w: f32, h: f32, k: f32) -> El {
                         }
                         s.note = match game.launch() {
                             Ok(()) => {
+                                #[cfg(windows)]
+                                {
+                                    s.bink = bink::Trace::start(&game.root);
+                                }
                                 s.started = Some(std::time::Instant::now());
                                 "Запрос на запуск отправлен".into()
                             }
