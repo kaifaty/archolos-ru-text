@@ -8,14 +8,23 @@ mod font;
 mod gallery;
 mod game;
 mod graphics;
+mod health;
+#[cfg(test)]
+mod health_tests;
+mod health_ui;
 mod input;
 mod input_ui;
 mod language;
 mod local;
+mod official;
+mod official_menu;
+mod official_text;
+mod official_volume;
 mod packages;
 mod plugins;
 mod regen;
 mod regen_ui;
+mod voices;
 use graphics::Graphics;
 use local::{Mode, Options};
 #[derive(Clone, Copy, Default)]
@@ -148,7 +157,10 @@ impl Activity {
     }
 }
 struct State {
+    demo: Option<voices::Demo>,
     activity: Activity,
+    scan: Option<mpsc::Receiver<std::io::Result<health::Report>>>,
+    health: Option<health::Report>,
     checking: bool,
     postponed: bool,
     external_renderer: bool,
@@ -233,12 +245,7 @@ impl State {
             |game| input::detect(&game.root).map_err(|e| e.to_string()),
         );
         if let Some(game) = &self.game {
-            self.options = local::detect(&game.root);
-            if game.native_scripts() {
-                self.options.translation = local::Translation::Steam;
-                self.options.wide = false;
-                self.options.mana = false;
-            }
+            self.options = local::current(game);
             self.gfx = graphics::detect(&game.root);
             self.external_renderer =
                 game.root.join("System/ddraw.dll").is_file() && self.gfx.renderer == 0;
@@ -255,14 +262,24 @@ impl State {
     fn full(&mut self) {
         if self.native_scripts() {
             self.options.translation = local::Translation::Steam;
-            self.options.wide = false;
-            self.options.mana = false;
+            if self.foreign_text().is_some() {
+                self.options.fixes = false;
+                self.options.wide = false;
+                self.options.mana = false;
+            }
         }
         self.group(0);
         self.group(1);
         self.group(2)
     }
-    fn apply(&mut self) {
+    fn apply(&mut self, repair: bool) {
+        if self.scan.is_some() {
+            self.note = "Дождитесь проверки компонентов".into();
+            return;
+        }
+        if repair && (self.pending() || self.health.is_none()) {
+            return;
+        }
         let Some(game) = &self.game else {
             self.note = "Сначала выберите папку игры".into();
             return;
@@ -295,15 +312,39 @@ impl State {
         let gfx = self.gfx;
         let bundle = self.bundle.clone();
         let mut choices = self.choices;
+        let repair_plan = if repair {
+            choices = states.map(|status| status == Status::Repair);
+            self.health.take()
+        } else {
+            None
+        };
         let wake = self.wake.clone();
         let (send, recv) = mpsc::channel();
         files::CANCEL.store(false, std::sync::atomic::Ordering::Relaxed);
         self.worker = Some(recv);
         self.wizard = false;
-        let progress = self.activity.start("Подготовка изменений");
+        let progress = self.activity.start(if repair {
+            "Восстановление компонентов"
+        } else {
+            "Подготовка изменений"
+        });
         std::thread::spawn(move || {
             files::listen(progress);
             let mut errors = vec![];
+            if let Some(plan) = repair_plan {
+                if !plan.missing.is_empty() {
+                    files::component("Локализация");
+                    if let Err(e) = local::repair_components(&root, &plan.missing) {
+                        errors.push(format!("Локализация · {e}"));
+                    }
+                }
+                if !plan.libraries.is_empty() && files::checkpoint().is_ok() {
+                    files::component("Графика");
+                    if let Err(e) = graphics::repair_libraries(&root, &plan.libraries) {
+                        errors.push(format!("Графика · {e}"));
+                    }
+                }
+            }
             if todo.restore {
                 files::component("Откат изменений");
                 let undo = (|| -> std::io::Result<()> {
@@ -407,7 +448,11 @@ impl State {
                 );
             }
             let note = if errors.is_empty() {
-                "Изменения применены".into()
+                if repair {
+                    "Восстановление завершено".into()
+                } else {
+                    "Изменения применены".into()
+                }
             } else {
                 errors.join("\n")
             };
@@ -470,7 +515,7 @@ impl State {
                 if self.todo.graphics {
                     self.gfx = saved.1
                 }
-                if self.todo.count() > 0 || o.choices.iter().any(|x| *x) {
+                if o.failed || self.todo.count() > 0 || o.choices.iter().any(|x| *x) {
                     self.errors = self.note.lines().map(String::from).collect();
                     self.error_index = 0;
                     self.note.clear()
@@ -493,6 +538,7 @@ impl State {
             }
             self.compact = current;
             self.states = states;
+            self.start_scan();
         }
         true
     }
@@ -569,6 +615,7 @@ impl State {
             hedin: None,
             media: None,
             clip: None,
+            demo: None,
             gallery: Default::default(),
             split: 0.5,
             started: None,
@@ -577,6 +624,8 @@ impl State {
             costs: [0; plugins::COUNT],
             worker: None,
             activity: Activity::default(),
+            scan: None,
+            health: None,
             wake: None,
             compact: None,
             crowdin_found: false,
@@ -661,7 +710,10 @@ impl State {
             match &self.console {
                 Ok(config) if config.enabled => active.push(format!(
                     "{} ({} · подсказки {} · команды {})",
-                    console_ui::NAME, config.key(), config.hints, config.commands
+                    console_ui::NAME,
+                    config.key(),
+                    config.hints,
+                    config.commands
                 )),
                 Err(_) => active.push(format!("{} (сторонний или недоступен)", console_ui::NAME)),
                 _ => {}
@@ -669,7 +721,9 @@ impl State {
             match &self.input {
                 Ok(config) if config.enabled => active.push(format!(
                     "{} (X {}% · Y {}%)",
-                    input_ui::NAME, config.x, config.y
+                    input_ui::NAME,
+                    config.x,
+                    config.y
                 )),
                 Err(_) => active.push(format!("{} (сторонний или недоступен)", input_ui::NAME)),
                 _ => {}
@@ -695,6 +749,22 @@ impl State {
         } else {
             report.push_str("Игра не выбрана. Графика и плагины не проверены.\n");
         }
+        if let Some(check) = &self.health {
+            report.push_str(&format!(
+                "Не хватает архивов: {} · DLL графики: {} · загрузка компонентов: {} Б\n",
+                check.missing.len(),
+                check.libraries.len(),
+                check.bytes
+            ));
+            for warning in &check.warnings {
+                report.push_str(&format!("{warning}\n"));
+            }
+        }
+        if let Some(root) = &self.inspected {
+            let windows = std::env::var_os("SystemRoot").map(std::path::PathBuf::from);
+            report.push_str(&game::diagnostic_bink(root, windows.as_deref()));
+            report.push_str(&game::diagnostic_archives(root));
+        }
         // Never copy raw paths, download URLs or multiline system error details.
         let error = self.last_error.lines().next().unwrap_or("нет");
         let safe = if error.contains(['/', '\\', '@', '?', '=']) {
@@ -715,6 +785,8 @@ impl State {
     fn choose(&mut self, path: &Path, save: bool) {
         self.copied = None;
         self.steam_help = None;
+        self.scan = None;
+        self.health = None;
         self.inspected = Some(game::locate(path).unwrap_or_else(|| path.to_owned()));
         self.last_error.clear();
         match Game::inspect(path) {
@@ -727,7 +799,8 @@ impl State {
                 {
                     self.note = format!("Не удалось запомнить папку: {e}")
                 }
-                self.crowdin_found = !game.native_scripts() && crowdin::source(&game.root).is_some();
+                self.crowdin_found =
+                    !game.native_scripts() && crowdin::source(&game.root).is_some();
                 self.compact = font::current(&game.root);
                 let migration = plugins::migrate(&game.root);
                 self.states = plugins::states(&game.root);
@@ -737,6 +810,7 @@ impl State {
                     && !game.root.join("Data/Archolos_RU_Text.mod").exists();
                 self.game = Some(game);
                 self.reset();
+                self.start_scan();
                 match migration {
                     Ok(0) => {}
                     Ok(n) => self.note = format!("Перенесено в Data/Plugins: {n}"),
@@ -920,7 +994,9 @@ fn home(s: &State, w: f32, h: f32, k: f32) -> El {
 fn view(s: &State, cx: &mut Cx<State>) -> El {
     let (w, h) = cx.window_size();
     let k = (w / 1120.).min(h / 630.).clamp(0.45, 1.5);
-    let screen = if s.steam_help.is_some() || !s.errors.is_empty() {
+    let screen = if s.demo.is_some() {
+        "voice-demo".to_string()
+    } else if s.steam_help.is_some() || !s.errors.is_empty() {
         "errors".to_string()
     } else if s.worker.is_some() {
         "progress".to_string()
@@ -935,6 +1011,9 @@ fn view(s: &State, cx: &mut Cx<State>) -> El {
         .child(content(s, w, h, k).key(screen))
 }
 fn content(s: &State, w: f32, h: f32, k: f32) -> El {
+    if let Some(demo) = &s.demo {
+        return demo.view(k);
+    }
     if s.page == 6 {
         return gallery::compare(s, w, h, k);
     }
@@ -1049,7 +1128,10 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
         .fill(c("#141211").alpha(0.97))
         .border(1., c("#a38756"));
     if s.page == 0 {
-        root = root.child(home(s, w, h, k))
+        root = root.child(home(s, w, h, k));
+        if let Some(panel) = health_ui::panel(s, w, h, k) {
+            root = root.child(panel);
+        }
     } else {
         pane = pane.child(title(
             match s.page {
@@ -1068,9 +1150,9 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                 .child(body(&s.game.as_ref().map(|g|g.root.display().to_string()).unwrap_or_default(),16.*k).w(720.*k))
                 .child(button("Выбрать папку игры",330.*k,34.*k,browse))
                 .child(body("Рекомендуем для новой игры",22.*k))
-                .child(body(if s.native_scripts() { "Сохраним текст и меню Steam. Добавим русскую озвучку, компактный шрифт и DX11 с автоподбором и лимитом 60 FPS. Плагины выбираются отдельно." } else { "Русский текст и озвучка, обе карты, компактный шрифт и расширенное меню. DX11 с подбором профиля и лимитом 60 FPS. Плагины выбираются отдельно." },19.*k).w(640.*k))
+                .child(body(if s.foreign_text().is_some() { "Внимание! В Steam выбран нерусский текст. Для русского выберите его в свойствах игры. Русская озвучка устанавливается отдельно." } else if s.native_scripts() { "Сохраним русский перевод и карты Steam. Добавим исправления, расширенное меню, русскую озвучку, компактный шрифт и DX11 с автоподбором и лимитом 60 FPS. Плагины выбираются отдельно." } else { "Русский текст и озвучка, обе карты, компактный шрифт и расширенное меню. DX11 с подбором профиля и лимитом 60 FPS. Плагины выбираются отдельно." },19.*k).w(640.*k))
                 .child(button("Выбрать рекомендованные",470.*k,44.*k,|s,_|{
-                    s.wizard=true;s.options=Options::default();s.full();
+                    s.wizard=true;s.options=Options::default();s.options.fixes=s.native_scripts() && s.foreign_text().is_none();s.full();
                     s.gfx=Graphics{renderer:1,profile:5,..Default::default()};s.todo.graphics=true;
                     s.page=1
                 }))
@@ -1276,9 +1358,14 @@ fn content(s: &State, w: f32, h: f32, k: f32) -> El {
                     s.note.clear()
                 }))
                 .child(
-                    button("Применить изменения", 300. * k, 36. * k, |s, _| s.apply())
-                        .fill(c("#531714"))
-                        .border(1., c(GOLD)),
+                    button(
+                        "Применить изменения",
+                        300. * k,
+                        36. * k,
+                        |s, _| s.apply(false),
+                    )
+                    .fill(c("#531714"))
+                    .border(1., c(GOLD)),
                 ),
         );
         return root;
@@ -1327,11 +1414,19 @@ fn main() {
     let app = rune::App::new(AppSpec::<State> {
         setup: Some(|s, w| {
             s.wake = Some(w);
-            delivery::ready()
+            delivery::ready();
+            s.start_scan()
         }),
-        poll: Some(|s, _, tx| s.poll(tx) | s.gallery_poll()),
+        poll: Some(|s, _, tx| {
+            s.poll_scan()
+                | s.poll(tx)
+                | s.gallery_poll()
+                | s.demo.as_mut().is_some_and(|demo| demo.poll(tx))
+        }),
         on_key: Some(|s, ev, tx| {
-            if s.page == 6 && ev.key == rune::Key::Escape {
+            if ev.key == rune::Key::Escape && s.demo.take().is_some() {
+                true
+            } else if s.page == 6 && ev.key == rune::Key::Escape {
                 s.close_comparison(tx);
                 true
             } else {
@@ -1341,6 +1436,11 @@ fn main() {
         min_size: Some((760., 480.)),
         scenes: &[
             ("home", |s| s.page = 0),
+            #[cfg(voice_demo)]
+            ("voices", |s| {
+                s.page = 1;
+                s.demo = Some(Default::default());
+            }),
             ("font", |s| {
                 s.page = 1;
                 s.compact = Some(true);
@@ -1435,7 +1535,7 @@ fn review(s: &State, k: f32) -> El {
         ),
         format!(
             "Шрифт · {}     Лимит кадров · {}",
-            if o.translation == local::Translation::Original {
+            if o.stock_font || o.translation == local::Translation::Original {
                 "Штатный"
             } else if o.compact {
                 "Компактный"
