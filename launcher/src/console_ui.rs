@@ -38,7 +38,14 @@ pub(super) fn view(s: &State, k: f32) -> El {
     }
     let installed = match &s.console {
         Ok(config) => *config,
-        Err(error) => return status(&format!("{error}\nФайлы останутся без изменений.")),
+        Err(error) => {
+            return super::plugin_error(
+                status(&error.to_string()),
+                error,
+                super::owned::Kind::Console,
+                k,
+            );
+        }
     };
     let cfg = s.todo.console.unwrap_or(installed);
     let toggle = button(

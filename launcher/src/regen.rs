@@ -1,18 +1,18 @@
 use crate::{
-    files::{Batch, read, sum},
-    font::{checked, ensure, hash},
+    files::{Batch, read},
+    font::ensure,
+    owned::Kind,
 };
 use std::{io, path::Path};
 
 #[cfg(windows)]
-const DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ArcholosRegeneration.dll"));
+pub(super) const DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ArcholosRegeneration.dll"));
 #[cfg(all(not(windows), not(test)))]
-const DLL: &[u8] = &[];
+pub(super) const DLL: &[u8] = &[];
 #[cfg(all(not(windows), test))]
-const DLL: &[u8] = b"fixture";
+pub(super) const DLL: &[u8] = b"fixture";
 
-const MODULE: &str = "System/Autorun/ArcholosRegeneration.dll";
-const SETTINGS: &str = "System/ArcholosRegeneration.ini";
+const PLUGIN: Kind = Kind::Regeneration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -64,23 +64,13 @@ impl Config {
     }
 }
 pub fn detect(root: &Path) -> io::Result<Config> {
-    let dll = root.join(MODULE);
-    let ini = root.join(SETTINGS);
-    checked(&root.join("System"))?;
-    let autorun = dll.parent().unwrap();
-    if autorun.try_exists()? {
-        checked(autorun)?;
-    }
-    if !dll.try_exists()? && !ini.try_exists()? {
-        return Ok(Config::default());
-    }
-    ensure(
-        !DLL.is_empty() && sum(&dll)? == hash(DLL),
-        "Установлена другая версия ArcholosRegeneration.dll или файл отсутствует",
-    )?;
+    PLUGIN.detect(root, settings)
+}
+
+pub(super) fn settings(ini: &Path) -> io::Result<Config> {
     let invalid = "Проверьте ArcholosRegeneration.ini";
     ensure(ini.is_file() && ini.metadata()?.len() < 512, invalid)?;
-    let bytes = read(&ini)?;
+    let bytes = read(ini)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| io::Error::other(invalid))?;
     let setting = |key| {
         crate::files::get(text, "ArcholosRegeneration", key)
@@ -102,18 +92,14 @@ pub fn detect(root: &Path) -> io::Result<Config> {
 }
 pub fn apply(root: &Path, expected: Config, desired: Config) -> io::Result<()> {
     let mut batch = Batch::new(root)?;
-    let dll = root.join(MODULE);
-    let ini = root.join(SETTINGS);
+    let dll = PLUGIN.module(root);
+    let ini = PLUGIN.settings(root);
     ensure(
         detect(root)? == expected,
         "Настройки регенерации изменились",
     )?;
     if desired.enabled {
-        ensure(!DLL.is_empty(), "Плагин доступен в сборке Windows")?;
-        ensure(
-            root.join("Data/Union.vdf").is_file() && root.join("System/Union.patch").is_file(),
-            "Проверьте штатные файлы Union",
-        )?;
+        PLUGIN.ready(root)?;
         batch.put(&ini, desired.encode()?.as_bytes())?;
         batch.put(&dll, DLL)?;
     } else if expected.enabled {

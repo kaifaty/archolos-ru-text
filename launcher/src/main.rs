@@ -20,6 +20,7 @@ mod official;
 mod official_menu;
 mod official_text;
 mod official_volume;
+mod owned;
 mod packages;
 mod plugins;
 mod regen;
@@ -170,9 +171,9 @@ struct State {
     page: usize,
     note: String,
     plugin: usize,
-    regen: Result<regen::Config, String>,
-    console: Result<console::Config, String>,
-    input: Result<input::Config, String>,
+    regen: std::io::Result<regen::Config>,
+    console: std::io::Result<console::Config>,
+    input: std::io::Result<input::Config>,
     hedin: Option<Pixels>,
     media: Option<PathBuf>,
     clip: Option<rune::Player>,
@@ -234,15 +235,15 @@ impl State {
         self.note.clear();
         self.regen = self.game.as_ref().map_or_else(
             || Ok(regen::Config::default()),
-            |game| regen::detect(&game.root).map_err(|e| e.to_string()),
+            |game| regen::detect(&game.root),
         );
         self.console = self.game.as_ref().map_or_else(
             || Ok(console::Config::default()),
-            |game| console::detect(&game.root).map_err(|e| e.to_string()),
+            |game| console::detect(&game.root),
         );
         self.input = self.game.as_ref().map_or_else(
             || Ok(input::Config::default()),
-            |game| input::detect(&game.root).map_err(|e| e.to_string()),
+            |game| input::detect(&game.root),
         );
         if let Some(game) = &self.game {
             self.options = local::current(game);
@@ -803,6 +804,7 @@ impl State {
                     !game.native_scripts() && crowdin::source(&game.root).is_some();
                 self.compact = font::current(&game.root);
                 let migration = plugins::migrate(&game.root);
+                let upgrades = upgrade_plugins(&game.root);
                 self.states = plugins::states(&game.root);
                 self.choices = [false; plugins::COUNT];
                 let fresh = !game.root.join(local::BACK).exists()
@@ -815,6 +817,9 @@ impl State {
                     Ok(0) => {}
                     Ok(n) => self.note = format!("Перенесено в Data/Plugins: {n}"),
                     Err(e) => self.note = format!("Перенос плагинов отложен. {e}"),
+                }
+                if let Err(e) = upgrades {
+                    self.note = format!("Обновление DLL отложено. {e}");
                 }
                 if fresh && (save || prefs().is_none_or(|p| !p.is_file())) {
                     self.page = 5;
@@ -843,9 +848,9 @@ impl State {
                         root: path.to_owned(),
                         store: game::Store::Recovery,
                     });
-                    self.regen = regen::detect(path).map_err(|e| e.to_string());
-                    self.console = console::detect(path).map_err(|e| e.to_string());
-                    self.input = input::detect(path).map_err(|e| e.to_string());
+                    self.regen = regen::detect(path);
+                    self.console = console::detect(path);
+                    self.input = input::detect(path);
                     self.page = 7;
                 } else {
                     self.page = 4
@@ -861,6 +866,49 @@ impl State {
         }
     }
 }
+fn upgrade_plugins(root: &std::path::Path) -> std::io::Result<()> {
+    use owned::Kind::*;
+    let mut result = Ok(());
+    for kind in [Console, Input, Regeneration] {
+        if let Err(e) = kind.upgrade(root) {
+            result = result.and(Err(e));
+        }
+    }
+    result
+}
+
+fn plugin_error(panel: El, error: &std::io::Error, kind: owned::Kind, k: f32) -> El {
+    if !owned::missing(error) {
+        return panel.child(body("Файлы останутся без изменений.", 16. * k));
+    }
+    panel
+        .child(body("Вернуть DLL из лаунчера?", 16. * k).w(420. * k))
+        .child(
+            button(
+                "Восстановить",
+                190. * k,
+                36. * k,
+                move |s, _| {
+                    let Some(game) = &s.game else { return };
+                    let root = &game.root;
+                    let result = kind.repair(root);
+                    match kind {
+                        owned::Kind::Console => s.console = console::detect(root),
+                        owned::Kind::Input => s.input = input::detect(root),
+                        owned::Kind::Regeneration => s.regen = regen::detect(root),
+                    }
+                    s.note = match result {
+                        Ok(()) => "Плагин восстановлен".into(),
+                        Err(e) => e.to_string(),
+                    };
+                    s.start_scan();
+                },
+            )
+            .fill(c("#501d19"))
+            .border(1., c(GOLD)),
+        )
+}
+
 fn browse(_: &mut State, tx: &mut Tx) {
     tx.open_folder(
         Default::default(),

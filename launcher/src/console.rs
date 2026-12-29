@@ -1,18 +1,18 @@
 use crate::{
-    files::{Batch, read, sum},
-    font::{checked, ensure, hash},
+    files::{Batch, read},
+    font::{checked, ensure},
+    owned::Kind,
 };
 use std::{fs, io, path::Path};
 
 #[cfg(windows)]
-const DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ArcholosConsole.dll"));
+pub(super) const DLL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/ArcholosConsole.dll"));
 #[cfg(all(not(windows), not(test)))]
-const DLL: &[u8] = &[];
+pub(super) const DLL: &[u8] = &[];
 #[cfg(all(not(windows), test))]
-const DLL: &[u8] = b"console fixture";
+pub(super) const DLL: &[u8] = b"console fixture";
 
-const MODULE: &str = "System/Autorun/ArcholosConsole.dll";
-const SETTINGS: &str = "System/ArcholosConsole.ini";
+const PLUGIN: Kind = Kind::Console;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -46,23 +46,13 @@ impl Config {
 }
 
 pub fn detect(root: &Path) -> io::Result<Config> {
-    let dll = root.join(MODULE);
-    let ini = root.join(SETTINGS);
-    checked(&root.join("System"))?;
-    let autorun = dll.parent().unwrap();
-    if autorun.try_exists()? {
-        checked(autorun)?;
-    }
-    if !dll.try_exists()? && !ini.try_exists()? {
-        return Ok(Config::default());
-    }
-    ensure(
-        !DLL.is_empty() && sum(&dll)? == hash(DLL),
-        "Неизвестная версия ArcholosConsole.dll или файл отсутствует",
-    )?;
+    PLUGIN.detect(root, settings)
+}
+
+pub(super) fn settings(ini: &Path) -> io::Result<Config> {
     let invalid = "Проверьте версию и содержимое ArcholosConsole.ini";
     ensure(ini.is_file() && ini.metadata()?.len() < 512, invalid)?;
-    let bytes = read(&ini)?;
+    let bytes = read(ini)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| io::Error::other(invalid))?;
     let on = |key| crate::files::get(text, "ArcholosConsole", key) == Some("1");
     let cfg = Config {
@@ -75,7 +65,7 @@ pub fn detect(root: &Path) -> io::Result<Config> {
     Ok(cfg)
 }
 
-fn check_conflicts(root: &Path) -> io::Result<()> {
+pub(super) fn check_conflicts(root: &Path) -> io::Result<()> {
     for subdir in ["System/Autorun", "Data", "Data/Plugins"] {
         let path = root.join(subdir);
         if !path.try_exists()? {
@@ -98,16 +88,11 @@ fn check_conflicts(root: &Path) -> io::Result<()> {
 
 pub fn apply(root: &Path, expected: Config, desired: Config) -> io::Result<()> {
     let mut batch = Batch::new(root)?;
-    let dll = root.join(MODULE);
-    let ini = root.join(SETTINGS);
+    let dll = PLUGIN.module(root);
+    let ini = PLUGIN.settings(root);
     ensure(detect(root)? == expected, "Настройки консоли изменились")?;
     if desired.enabled {
-        ensure(!DLL.is_empty(), "Плагин доступен в сборке Windows")?;
-        ensure(
-            root.join("Data/Union.vdf").is_file() && root.join("System/Union.patch").is_file(),
-            "Проверьте штатные файлы Union",
-        )?;
-        check_conflicts(root)?;
+        PLUGIN.ready(root)?;
         batch.put(&ini, desired.encode().as_bytes())?;
         batch.put(&dll, DLL)?;
     } else if expected.enabled {
